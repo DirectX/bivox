@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M1 done 2026-11-29 — check suite 21/21 (docs/M1_RESULTS.md): ~12 Hz partials, endpoint 501 ms, D-009 auto-mode events on the bus, mic live. → M2.** This README
+Status: **M2 done 2026-11-29 — Rust core 9/9 (docs/M2_RESULTS.md): egui overlay + SNI tray + D-009 FSM + supervisor with respawn on your desktop. → M3.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 
