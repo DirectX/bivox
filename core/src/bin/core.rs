@@ -366,15 +366,15 @@ impl eframe::App for App {
                 .show(ctx, |ui| {
                     Frame::none()
                         .fill(Color32::from_black_alpha(185))
-                        .corner_radius(18.0)
-                        .inner_margin(Margin::symmetric(20i8, 12i8))
+                        .corner_radius(16.0)
+                        .inner_margin(Margin::symmetric(28i8, 18i8))
                         .show(ui, |ui| {
-                    ui.set_width(640.0);
+                    ui.set_width(780.0);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(state_str)
                                 .strong()
-                                .size(15.0)
+                                .size(30.0)
                                 .color(dot),
                         );
                         ui.label(
@@ -382,7 +382,7 @@ impl eframe::App for App {
                                 " · ru ⇄ en auto · ctx 320 ms · {mode_str}"
                             ))
                             .weak()
-                            .size(12.0),
+                            .size(24.0),
                         );
                     });
                     let tail: String = if self.text.chars().count() > 110 {
@@ -396,10 +396,10 @@ impl eframe::App for App {
                     } else {
                         tail
                     };
-                    ui.label(RichText::new(disp).size(19.0));
+                    ui.label(RichText::new(disp).size(38.0));
                     // live level bar from VAD prob
                     let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(600.0, 3.0), egui::Sense::hover());
+                        ui.allocate_exact_size(Vec2::new(780.0, 6.0), egui::Sense::hover());
                     let painter = ui.painter();
                     painter.rect_filled(rect, 2.0, Color32::from_gray(60));
                     let mut r2 = rect;
@@ -409,7 +409,7 @@ impl eframe::App for App {
                         if self.st != St::Idle {
                             ui.label(
                                 RichText::new(format!("✓ {reason}: {c}"))
-                                    .size(12.0)
+                                    .size(24.0)
                                     .color(Color32::from_rgb(140, 230, 140)),
                             );
                         }
@@ -417,7 +417,7 @@ impl eframe::App for App {
                     if self.st == St::WorkerDown {
                         ui.label(
                             RichText::new("check runs/worker.out")
-                                .size(12.0)
+                                .size(24.0)
                                 .color(Color32::from_rgb(240, 130, 130)),
                         );
                     }
@@ -426,6 +426,11 @@ impl eframe::App for App {
         }
 
         ctx.request_repaint_after(Duration::from_millis(if visible { 50 } else { 250 }));
+    }
+
+    /// Fully transparent window background; only the rounded panel paints.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
     }
 }
 
@@ -517,8 +522,8 @@ fn main() -> ExitCode {
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("BiVox")
-            .with_inner_size([680.0, 150.0])
-            .with_position((240.0, 860.0))
+            .with_inner_size([840.0, 300.0])
+            .with_position((240.0, 760.0))
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top()
