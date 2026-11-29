@@ -15,8 +15,9 @@ fn main() {
         std::process::exit(2);
     }
     let path = bivox::runtime_dir("core.sock");
-    let mut s = UnixStream::connect(&path)
-        .unwrap_or_else(|e| panic!("cannot reach {} ({e}) — is bivox-core running?", path.display()));
+    let mut s = UnixStream::connect(&path).unwrap_or_else(|e| panic!(
+        "cannot reach {} ({e})\n  -> bivox-core is not running. Start it:  scripts/mic_test.sh\n     (or core/target/debug/bivox-core &)",
+        path.display()));
     let req = json!({"op": op, "mode": mode});
     writeln!(s, "{req}").unwrap();
     s.flush().unwrap();

@@ -167,7 +167,9 @@ def run(sock, app_name, clear, exit_on_final, logpath, a_wait=30.0):
         except OSError:
             time.sleep(0.1)
     else:
-        print(f"cannot connect bus {sock}", file=sys.stderr)
+        print(f"cannot connect bus {sock}\n"
+              f"  -> worker is not running: start 'scripts/mic_test.sh' first "
+              f"(it spawns core+worker; core must stay alive)", file=sys.stderr)
         return 2
     f = s.makefile("r")
 
