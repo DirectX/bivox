@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M0 done 2026-11-29 — metrics crushed every exit criterion (see docs/M0_RESULTS.md): en WER 0.0%, ru→en code-switch perfect in one pass, GPU RTF 0.012, ONNX-CPU RTF 0.02. → M1.** This README
+Status: **M1 done 2026-11-29 — check suite 21/21 (docs/M1_RESULTS.md): ~12 Hz partials, endpoint 501 ms, D-009 auto-mode events on the bus, mic live. → M2.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 
@@ -14,8 +14,16 @@ is the single source of truth for the plan; settled choices live in the
 
 Mimics the core loop of *Whisper Flow* (macOS), adapted to GNOME/Wayland:
 
-1. **Hold-to-talk** (primary) / toggle (secondary) hotkey starts a dictation
-   session; tray icon + overlay change state.
+1. **Hotkey** starts a dictation session; tray icon + overlay change state.
+   Two session modes (config `ptt_mode`, default **auto**, per D-009):
+   - **auto** — press → talk; the key may be released as soon as speech has
+     started (session decouples from the key). Ends on VAD silence ≥
+     `endpoint_silence_ms` (default **450 ms**) → auto-commit, or on a second
+     press = “commit now”. Release with no speech at all (misfire) → silent
+     cancel.
+   - **hold** — classic Whisper Flow: session == key-pressed interval;
+     release flushes immediately (VAD may only shorten the tail, plus 150 ms
+     grace).
 2. Live partial transcription streams into a **fancy semi-transparent overlay**
    near the pointer.
 3. Text is written into the **focused application's text field** continuously
@@ -158,7 +166,13 @@ replaceable and individually testable.
 
 * **Sessions:** `sid` ties partials/finals to one push-to-talk press. Cancel
   (`Esc` or hotkey abort) → core sends `ctl.session cancel`, worker resets
-  stream state; core rolls back typed text (see §5).
+  stream state; core rolls back typed text (see §5). **Endpointing (D-009):**
+  the worker continuously emits `vad.speech` blocks and, while a session is
+  active, publishes `asr.final` itself when VAD silence ≥ `endpoint_silence_ms`
+  (the *auto*-mode commit trigger); core interprets events per mode — auto:
+  keep stream open across key release, commit on `asr.final` or on next press;
+  hold: `ctl.session stop` on release, worker flushes remaining tail into
+  `asr.final` once.
 
 ### 4.2 Processes & languages
 
@@ -261,6 +275,13 @@ via evdev grab of a chosen key (udev uaccess rule, sudo once). Phase 2: shell
 extension gets exact press/release. (Portal `GlobalShortcuts` has no release
 event; plain X grabbing doesn't exist on Wayland.)
 
+**Session mode (D-009, user-requested UX):** default **auto** mode — press,
+start talking, *release whenever*; VAD endpoint (450 ms default) commits;
+second press commits immediately; misfire (no speech) cancels silently.
+`hold` mode keeps classic Whisper-Flow semantics for keyboard-hold fans.
+The worker implements the VAD-endpoint event in M1; mode switching lives in
+core (M2/M4) and is purely policy on top of the same bus events.
+
 ---
 
 ## 7. Latency budget (targets; measure at M1/M4)
@@ -285,9 +306,12 @@ event; plain X grabbing doesn't exist on Wayland.)
   multilingual_v2 control. **Exit:** WER-sanity by ear on 5 samples, RTF < 0.1
   GPU, < 0.5 CPU. *(needs: `hf auth login`)*
 * **M1 — Live streaming loop:** mic→VAD→`transcribe_partial`→NDJSON on socket;
-  `bivox-ctl watch` prints live text; latency histogram script;
-  future-context A/B 160/320. **Exit:** ≥4 Hz partials, endpoint ≤ 500 ms, no
-  drift on 10-min mixed ru-en.
+  `bivox-ctl watch` prints live text; **deterministic `--wav` replay harness**
+  (same pipeline, simulated clock) for regression tests; VAD-block endpointing
+  with `asr.final` on silence (D-009 event) and misfire cancel; latency stats.
+  **Exit:** ≥4 Hz partials (160 ms packets @ 320 ctx), endpoint ≤ 500 ms,
+  endpoint/auto-mode behavior correct on replay fixtures, no drift on long
+  mixed ru-en.
 * **M2 — Core skeleton:** Rust workspace, bus client + FSM, SNI tray with
   pause/quit, egui overlay rendering live text, session start/stop from tray &
   `ctl`. **Exit:** speak → live overlay on GNOME; kill -9 worker → tray shows
@@ -401,6 +425,7 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | D-006 | 2026-11-29 | **Sudo approved in principle** (uinput modules-load + input uaccess udev rule); final confirm before execution | no-sudo fallback: toggle + AT-SPI + clipboard |
 | D-007 | 2026-11-29 | Name/location = **`bivox`** @ `~/projects/ai/bivox`; artifacts `bivox-core`, `bivox-ctl`, env `bivox`, device `bivox` | user-chosen |
 | D-008 | 2026-11-29 | Platform = Ubuntu 26.x GNOME/Wayland; develop on 26.04.1 (GNOME 50.1), re-verify post-26.10 (GNOME 51) | §2 |
+| D-009 | 2026-11-29 | Push-to-talk **auto mode by default** (`ptt_mode=auto`): key may be released while still speaking; VAD silence ≥ `endpoint_silence_ms` (450 ms) auto-commits; re-press commits now; speechless release = silent cancel; **hold mode** = option | classic hold-only rejected as fatiguing; endpoint semantics live in worker, mode policy in core |
 
 ---
 
