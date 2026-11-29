@@ -24,6 +24,9 @@ echo "starting bivox-core (mic=${MIC:-default}) — tray icon should appear; ses
 echo "  $BIN/bivox-ctl toggle auto   # start/stop (D-009 auto mode)"
 echo "  $BIN/bivox-ctl status"
 echo "raw bus tap:    cd asr && PYTHONPATH=. /home/denis/miniconda3/envs/bivox/bin/python -m bivox_asr.ctl watch"
+# Right-Alt watcher (needs group input; sg works pre-relog)
+(sg input -c "$BIN/bivox-hotkey" >>runs/hotkey.log 2>&1 &) || true
+
 if [ ${#EXTRA[@]} -gt 0 ]; then
   exec "$BIN/bivox-core" --worker-extra "${EXTRA[@]}"
 else

@@ -307,6 +307,37 @@ impl Daemon {
             "stop" => self.send_session("stop"),
             "cancel" => self.send_session("cancel"),
             "toggle" => self.toggle(mode_of(&req.mode)),
+            // Right-Alt hotkey daemon (bivox-hotkey, D-010) — mode semantics D-009
+            "hotkey_down" => match self.st {
+                St::Listening | St::Speaking => {
+                    if self.mode == Mode::Auto {
+                        self.send_session("stop"); // re-press = commit now
+                        self.note("hotkey: commit now (auto re-press)");
+                    }
+                }
+                _ => {
+                    let m = std::env::var("BIVOX_PTT_MODE")
+                        .map(|v| mode_of(&Some(v)))
+                        .unwrap_or(Mode::Auto);
+                    self.start(m);
+                }
+            },
+            "hotkey_up" => {
+                match self.st {
+                    St::Listening => {
+                        // released before any speech: hold-mode stop OR
+                        // auto-mode misfire -> silent cancel via stop
+                        self.send_session("stop");
+                        self.note("hotkey up: stop/cancel (no speech yet)");
+                    }
+                    St::Speaking if self.mode == Mode::Hold => {
+                        self.send_session("stop");
+                        self.note("hotkey up: hold-mode flush");
+                    }
+                    St::Speaking => {} // auto: release-OK, endpoint rules
+                    _ => {}
+                }
+            }
             "status" => {}
             "quit" => {
                 self.note("quit requested via ctl");
