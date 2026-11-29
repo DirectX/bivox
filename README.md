@@ -1,11 +1,12 @@
-# GigaScribe
+# BiVox
 
 > Whisper-Flow-style dictation for Ubuntu GNOME (Wayland): hold a key → speak →
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **planning locked, M0 starting.** This README is the single source of
-truth for the plan and decisions (see [Decisions](#6-decision-log-fixed)).
+Status: **plan locked, decisions settled 2026-11-29 → starting M0.** This README
+is the single source of truth for the plan; settled choices live in the
+[Decision Log](#12-decision-log) (§12).
 
 ---
 
@@ -106,7 +107,7 @@ replaceable and individually testable.
                  hold/toggle hotkey (gsettings / evdev / ext.)
                                    │
  ┌─────────────────────────────────▼─────────────────────────────┐
- │  gigascribe-core (Rust, resident)                             │
+ │  bivox-core (Rust, resident)                             │
  │  ├─ tray: SNI icon + menu (pause, ctx, chunk ms, quit)        │
  │  ├─ overlay: egui/eframe semi-transparent live-text panel     │
  │  ├─ session: state machine idle→listening→typing→idle         │
@@ -132,7 +133,7 @@ replaceable and individually testable.
 
 ### 4.1 Bus (decided)
 
-* **Transport:** Unix domain socket `$XDG_RUNTIME_DIR/gigascribe/bus.sock`,
+* **Transport:** Unix domain socket `$XDG_RUNTIME_DIR/bivox/bus.sock`,
   **NDJSON** one message per line, tiny hello/handshake, no schema framework.
   Rationale: zero heavy deps on both sides (std in Python, `serde_json` in
   Rust), trivially observable with `socat`, replayable fixtures, easy to
@@ -149,7 +150,7 @@ replaceable and individually testable.
 {"t":"asr.final","sid":"…","ts":0.0,"text":"Привет, world!","vad_silence_ms":412}
 {"t":"vad.speech","sid":"…","ts":0.0,"active":true,"prob":0.97}
 {"t":"sys.status","ready":true,"device":"cuda:0","model":"v4_rnnt","ctx_ms":320,"rtf":0.04}
-// core → asr-worker (and CLI `gigascribe-ctl`)
+// core → asr-worker (and CLI `bivox-ctl`)
 {"t":"ctl.session","op":"start"|"stop"|"cancel"}
 {"t":"ctl.config","ctx_ms":160,"language":"auto"|"ru"|"en","head":"e2e"|"raw"}
 {"t":"ctl.mic","device":"…"}          // + sys.ping / sys.echo
@@ -163,9 +164,9 @@ replaceable and individually testable.
 
 | Module | Lang | Notes |
 | --- | --- | --- |
-| `gigascribe-core` | Rust | tray (SNI), overlay (egui), session FSM, patcher, hotkey listener, bus |
-| `asr-worker` | Python 3.11 (conda `gigascribe`) | torch+CUDA primary, ONNX-CPU fallback, mic capture, VAD, streaming |
-| `gigascribe-ctl` | Rust (same bin, subcmd) | `start/stop/status/watch/tray …` talks to bus — scriptable |
+| `bivox-core` | Rust | tray (SNI), overlay (egui), session FSM, patcher, hotkey listener, bus |
+| `asr-worker` | Python 3.11 (conda `bivox`) | torch+CUDA primary, ONNX-CPU fallback, mic capture, VAD, streaming |
+| `bivox-ctl` | Rust (same bin, subcmd) | `start/stop/status/watch/tray …` talks to bus — scriptable |
 | `recorder`/`replayer` | Python | AT-SPI feed capture + replay harness (§5.3) — can precede core |
 
 Repo layout: `core/` (cargo workspace), `asr/` (python package),
@@ -217,7 +218,7 @@ re-type at most last N words, else clipboard-final fallback).
   back via recorded reverse-patch (verified) or `Ctrl+A→Del`-never (we only
   delete what we typed — tracked by a11y offsets or by construction in blind
   mode).
-* `uinput` device is dedicated (named `gigascribe`), rate-limited key events
+* `uinput` device is dedicated (named `bivox`), rate-limited key events
   (tunable per-app delay; some apps drop events at 0 ms).
 * Never inject while a modal/permission dialog has focus (a11y role check).
 
@@ -255,7 +256,7 @@ Quit. Icon states via symbolic icon swap (needs Yaru `Adwaita` fallback
 bundle — known Ubuntu quirk).
 
 **Hotkey (decided path):** Phase 1: toggle via `gsettings` custom shortcut →
-`gigascribe-ctl session toggle` (zero sudo). Phase 1b: true **hold-to-talk**
+`bivox-ctl session toggle` (zero sudo). Phase 1b: true **hold-to-talk**
 via evdev grab of a chosen key (udev uaccess rule, sudo once). Phase 2: shell
 extension gets exact press/release. (Portal `GlobalShortcuts` has no release
 event; plain X grabbing doesn't exist on Wayland.)
@@ -278,13 +279,13 @@ event; plain X grabbing doesn't exist on Wayland.)
 
 ## 8. Milestones
 
-* **M0 — Env & model smoke** (no UI): conda `gigascribe` py3.11, clone GigaAM +
+* **M0 — Env & model smoke** (no UI): conda `bivox` py3.11, clone GigaAM +
   `pip -e .[torch]`, `hf download ai-sage/GigaAM-v4 --revision rnnt` + vad;
   `asr_offline.py` on ru/en/mixed samples; RTF on GPU & onnx-CPU; bench
   multilingual_v2 control. **Exit:** WER-sanity by ear on 5 samples, RTF < 0.1
   GPU, < 0.5 CPU. *(needs: `hf auth login`)*
 * **M1 — Live streaming loop:** mic→VAD→`transcribe_partial`→NDJSON on socket;
-  `gigascribe-ctl watch` prints live text; latency histogram script;
+  `bivox-ctl watch` prints live text; latency histogram script;
   future-context A/B 160/320. **Exit:** ≥4 Hz partials, endpoint ≤ 500 ms, no
   drift on 10-min mixed ru-en.
 * **M2 — Core skeleton:** Rust workspace, bus client + FSM, SNI tray with
@@ -331,10 +332,11 @@ Your original list, now with investigation answers ✅ / new proposals 🆕:
 6. 🆕 **Hold-to-talk vs Wayland:** GNOME blocks global key grabbing for
    sandboxed/normal apps → 3-layer plan (gsettings toggle → evdev+udev hold →
    extension). Needs 2 one-time sudo changes (`uinput` load, input uaccess
-   rule) — ask before running.
+   rule) — **approved 2026-11-29 (D-006)**; exact commands will still be shown for
+    confirmation right before running.
 7. 🆕 **Overlay stacking on GNOME:** no layer-shell; egui toplevel “good
    enough while held”, shell extension later for pixel-perfect pointer-anchored
-   OSD (§6). Decision: egui first (per your egui lean), extension = M5+.
+   OSD (§6). **Agreed (D-004):** egui first, GNOME extension OSD at M5+.
 8. 🆕 **Where to run compute:** GPU 3090 Ti (fp16) primary; ONNX-CPU fallback —
    both kept behind the same worker protocol so policy is a config flag.
 9. 🆕 **Punctuation/casing/ITN:** use `e2e` head by default (already formatted);
@@ -348,25 +350,29 @@ Your original list, now with investigation answers ✅ / new proposals 🆕:
 12. 🆕 **Security/privacy:** local-only; never inject into `password` roles;
     recorded feeds contain real text → fixtures live in gitignored `feeds/`,
     redaction script provided; uinput device dedicated & named.
-13. 🆕 **Naming/location:** created `~/projects/ai/gigascribe` (rename trivial
-    until first tagged release).
-14. ❓ **Open:** M4 sudo steps — confirm you're OK with `modprobe uinput`
-    (systemd-modules-load entry) + udev `INPUT_GROUP` rule on your machine.
+13. ✅ **Naming/location (D-007):** **`bivox`** (bi- + vox) at
+    `~/projects/ai/bivox`. Artifacts: binaries `bivox-core` / `bivox-ctl`,
+    socket `$XDG_RUNTIME_DIR/bivox/bus.sock`, conda env `bivox`, uinput device
+    name `bivox`.
+14. ✅ **M4 sudo steps** — approved in principle 2026-11-29 (D-006):
+    `modprobe uinput` via systemd-modules-load + udev uaccess rule for raw
+    `/dev/input` reads; one final confirmation right before the sudo commands.
 
-## 10. Setup plan (executed at M0, after your confirmations)
+## 10. Setup plan (M0 — one step still blocked on you: `hf auth login`)
 
 ```bash
-# 1) fix HF auth (token currently invalid)  — models are MIT, may work anonymously
+# 1) HF token on this machine is currently invalid. GigaAM weights are MIT and
+#    un-gated, so anonymous download may just work; if it refuses, re-auth:
 hf auth login --force
 # 2) env
-conda create -n gigascribe python=3.11 -y && conda activate gigascribe
+conda create -n bivox python=3.11 -y && conda activate bivox
 git clone https://github.com/salute-developers/GigaAM.git vendor/GigaAM
 pip install -e vendor/GigaAM[torch]        # torch cu12x wheel resolves per CUDA 615 driver
 # 3) weights
 hf download ai-sage/GigaAM-v4 --revision rnnt --local-dir models/gigaam-v4-rnnt
 # vad ships loadable via gigaam.load_model("vad") (auto-download) or hf download
 # 4) (M4, sudo) uinput + input uaccess:
-sudo install -D /dev/null /etc/modules-load.d/gigascribe.conf  # + "uinput" line
+sudo install -D /dev/null /etc/modules-load.d/bivox.conf  # + "uinput" line
 sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT_GROUP
 ```
 
@@ -380,6 +386,21 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | torch/CUDA install friction | conda env isolated; ONNX-CPU fallback keeps pipeline green |
 | Ubuntu appindicator icon theme quirks | Adwaita symbolic fallback bundle |
 | 26.04 (dev host) vs 26.10 (declared target) | develop/debug on 26.04.1 / GNOME 50.1; after the 26.10 / GNOME 51 upgrade re-run the M5 acceptance matrix — Shell-extension JS API and overlay quirks may shift |
+
+---
+
+## 12. Decision Log
+
+| ID | Date | Decision | Alternatives / notes |
+| --- | --- | --- | --- |
+| D-001 | 2026-11-29 | ASR = **GigaAM-v4 `rnnt`**, streaming, `ctx=320 ms` (160 opt.), `e2e` head, `language=auto`; GigaAM VAD = endpointing only; **`multilingual_v2_rnnt` benched as control in M0** | whisper/v3-class and VAD-loop hacks rejected (§3) |
+| D-002 | 2026-11-29 | Bus = Unix-domain socket + **NDJSON**; Python owns mic (no PCM over bus in v1) | gRPC/zenoh/nats rejected (§4.1); shm ring documented for v2 |
+| D-003 | 2026-11-29 | Input = hybrid **patcher**: AT-SPI verified → uinput blind diff → clipboard-final; LCP-diff engine; M3 lab mandatory before touching real apps | backend table decided by M3 recorded data |
+| D-004 | 2026-11-29 | Overlay = **egui ephemeral window now**, GNOME Shell extension OSD at M5+ | XWayland override-redirect trick parked; layer-shell absent on GNOME |
+| D-005 | 2026-11-29 | Hotkey = gsettings **toggle first**, evdev **hold-to-talk at M4** | portal GlobalShortcuts rejected (no release event) |
+| D-006 | 2026-11-29 | **Sudo approved in principle** (uinput modules-load + input uaccess udev rule); final confirm before execution | no-sudo fallback: toggle + AT-SPI + clipboard |
+| D-007 | 2026-11-29 | Name/location = **`bivox`** @ `~/projects/ai/bivox`; artifacts `bivox-core`, `bivox-ctl`, env `bivox`, device `bivox` | user-chosen |
+| D-008 | 2026-11-29 | Platform = Ubuntu 26.x GNOME/Wayland; develop on 26.04.1 (GNOME 50.1), re-verify post-26.10 (GNOME 51) | §2 |
 
 ---
 
