@@ -83,6 +83,13 @@ fn parse_args() -> Args {
     a
 }
 
+fn now_f() -> f32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f32())
+        .unwrap_or(0.0)
+}
+
 /// 32x32 mic-ish icon; teal disc when active.
 fn make_icon(active: bool) -> Icon {
     const S: usize = 32;
@@ -125,8 +132,10 @@ struct App {
     m_hold: MenuItem,
     m_cancel: MenuItem,
     m_always: CheckMenuItem,
+    m_text: CheckMenuItem,
     m_quit: MenuItem,
     always: bool,
+    hud_text: bool,
     ended_at: Option<Instant>,
     sup: Supervisor,
     args: Args,
@@ -288,6 +297,9 @@ impl eframe::App for App {
             } else if me.id() == self.m_always.id() {
                 self.always = !self.always;
                 self.m_always.set_checked(self.always);
+            } else if me.id() == self.m_text.id() {
+                self.hud_text = !self.hud_text;
+                self.m_text.set_checked(self.hud_text);
             } else if me.id() == self.m_quit.id() {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -344,88 +356,94 @@ impl eframe::App for App {
         }
         self.update_snap();
 
-        // ---- overlay
-        let visible =
-            self.always || matches!(self.st, St::Listening | St::Speaking | St::Ended | St::WorkerDown);
+        // ---- overlay: compact top-center HUD, click-through (never steals
+        // focus from terminals); text optional via tray for pure-widget mode
+        let active = matches!(self.st, St::Listening | St::Speaking);
+        let visible = self.always
+            || matches!(self.st, St::Listening | St::Speaking | St::Ended | St::WorkerDown);
         ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
+        // HUD has no interactive widgets -> let all clicks fall through.
+        ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(true));
 
         if visible {
             let (dot, state_str) = match self.st {
-                St::WorkerDown => (Color32::from_rgb(230, 80, 80), "⛔ worker down"),
+                St::WorkerDown => (Color32::from_rgb(230, 80, 80), "⛔"),
                 St::Idle => (Color32::from_rgb(150, 150, 150), "⚪ idle"),
-                St::Listening => (Color32::from_rgb(90, 200, 250), "● listening"),
-                St::Speaking => (Color32::from_rgb(60, 220, 170), "🔴 speaking"),
-                St::Ended => (Color32::from_rgb(120, 220, 120), "✓ committed"),
+                St::Listening => (Color32::from_rgb(90, 200, 250), "●"),
+                St::Speaking => (Color32::from_rgb(60, 220, 170), "🔴"),
+                St::Ended => (Color32::from_rgb(120, 220, 120), "✓"),
             };
-            let mode_str = match self.mode {
-                Mode::Auto => "auto",
-                Mode::Hold => "hold",
+            let tail: String = if self.text.chars().count() > 72 {
+                let t: Vec<char> = self.text.chars().collect();
+                t[t.len() - 72..].iter().collect()
+            } else {
+                self.text.clone()
             };
+            let disp = if tail.is_empty() && self.st == St::Listening {
+                "…".into()
+            } else {
+                tail
+            };
+
+            // size the window to content, center on primary monitor, near top
+            let chars = disp.chars().count() as f32;
+            let text_w = if self.hud_text { (chars * 15.0).clamp(120.0, 900.0) } else { 0.0 };
+            let want_w = (text_w + 150.0).clamp(240.0, 1040.0);
+            let want_h = if self.st == St::WorkerDown { 92.0 } else { 64.0 };
+            let mon = ctx
+                .input(|i| i.viewport().monitor_size)
+                .unwrap_or(egui::vec2(1920.0, 1080.0));
+            let x = (mon.x - want_w) * 0.5;
+            let y = 24.0;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(want_w, want_h)));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+
             egui::Area::new(egui::Id::new("overlay"))
-                .default_pos([12.0, 12.0])
+                .fixed_pos(egui::pos2(0.0, 0.0))
                 .show(ctx, |ui| {
-                    Frame::none()
-                        .fill(Color32::from_black_alpha(185))
+                    Frame::new()
+                        .fill(Color32::from_black_alpha(170))
                         .corner_radius(16.0)
-                        .inner_margin(Margin::symmetric(28i8, 18i8))
+                        .inner_margin(Margin::symmetric(18i8, 12i8))
                         .show(ui, |ui| {
-                    ui.set_width(780.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(state_str)
-                                .strong()
-                                .size(30.0)
-                                .color(dot),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                " · ru ⇄ en auto · ctx 320 ms · {mode_str}"
-                            ))
-                            .weak()
-                            .size(24.0),
-                        );
-                    });
-                    let tail: String = if self.text.chars().count() > 110 {
-                        let t: Vec<char> = self.text.chars().collect();
-                        t[t.len() - 110..].iter().collect()
-                    } else {
-                        self.text.clone()
-                    };
-                    let disp = if tail.is_empty() && self.st == St::Listening {
-                        "…".into()
-                    } else {
-                        tail
-                    };
-                    ui.label(RichText::new(disp).size(38.0));
-                    // live level bar from VAD prob
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(780.0, 6.0), egui::Sense::hover());
-                    let painter = ui.painter();
-                    painter.rect_filled(rect, 2.0, Color32::from_gray(60));
-                    let mut r2 = rect;
-                    r2.max.x = rect.min.x + rect.width() * self.prob;
-                    painter.rect_filled(r2, 2.0, dot);
-                    if let Some((c, reason)) = &self.committed {
-                        if self.st != St::Idle {
-                            ui.label(
-                                RichText::new(format!("✓ {reason}: {c}"))
-                                    .size(24.0)
-                                    .color(Color32::from_rgb(140, 230, 140)),
-                            );
-                        }
-                    }
-                    if self.st == St::WorkerDown {
-                        ui.label(
-                            RichText::new("check runs/worker.out")
-                                .size(24.0)
-                                .color(Color32::from_rgb(240, 130, 130)),
-                        );
-                    }
-                    });
+                            ui.set_width(want_w - 36.0);
+                            ui.horizontal_centered(|ui| {
+                                // pulsing dot while active
+                                let pulse = if active {
+                                    let p = 0.6 + 0.4 * (now_f() * 4.0).sin();
+                                    Color32::from_rgba_premultiplied(
+                                        dot.r(), dot.g(), dot.b(), (255.0 * p) as u8)
+                                } else {
+                                    dot
+                                };
+                                ui.label(RichText::new(state_str).strong().size(26.0).color(pulse));
+                                if self.hud_text {
+                                    ui.label(
+                                        RichText::new(disp).size(30.0).color(if self.st == St::WorkerDown {
+                                            Color32::from_rgb(240, 130, 130)
+                                        } else {
+                                            Color32::WHITE
+                                        }),
+                                    );
+                                }
+                                if self.st == St::WorkerDown {
+                                    ui.label(RichText::new("worker down").size(20.0)
+                                        .color(Color32::from_rgb(240, 130, 130)));
+                                }
+                            });
+                            // thin VAD level line along the bottom
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(want_w - 36.0, 4.0), egui::Sense::hover());
+                            let painter = ui.painter();
+                            painter.rect_filled(rect, 2.0, Color32::from_gray(55));
+                            let mut r2 = rect;
+                            r2.max.x = rect.min.x + rect.width() * self.prob;
+                            painter.rect_filled(r2, 2.0, dot);
+                        });
                 });
         }
 
-        ctx.request_repaint_after(Duration::from_millis(if visible { 50 } else { 250 }));
+        ctx.request_repaint_after(Duration::from_millis(if visible { 40 } else { 400 }));
     }
 
     /// Fully transparent window background; only the rounded panel paints.
@@ -455,12 +473,14 @@ fn main() -> ExitCode {
     let m_hold = MenuItem::new("▶/⏹  Session (hold mode)", true, None);
     let m_cancel = MenuItem::new("⏻  Cancel session", true, None);
     let m_always = CheckMenuItem::new("Overlay always visible", true, false, None);
+    let m_text = CheckMenuItem::new("Show live text", true, true, None);
     let m_quit = MenuItem::new("Quit BiVox", true, None);
     menu.append(&m_auto).unwrap();
     menu.append(&m_hold).unwrap();
     menu.append(&m_cancel).unwrap();
     menu.append(&PredefinedMenuItem::separator()).unwrap();
     menu.append(&m_always).unwrap();
+    menu.append(&m_text).unwrap();
     menu.append(&PredefinedMenuItem::separator()).unwrap();
     menu.append(&m_quit).unwrap();
     let tray = TrayIconBuilder::new()
@@ -470,7 +490,7 @@ fn main() -> ExitCode {
         .build()
         .expect("tray icon (SNI) — is the appindicator extension enabled?");
 
-    let mut app = App {
+    let app = App {
         st: St::WorkerDown, // until first bus Connected event
         prev_st: St::Idle,
         mode: Mode::Auto,
@@ -486,8 +506,10 @@ fn main() -> ExitCode {
         m_hold,
         m_cancel,
         m_always,
+        m_text,
         m_quit,
         always: false,
+        hud_text: true,
         ended_at: None,
         sup,
         args,
@@ -522,11 +544,10 @@ fn main() -> ExitCode {
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("BiVox")
-            .with_inner_size([840.0, 300.0])
-            .with_position((240.0, 760.0))
+            .with_inner_size([420.0, 64.0])
+            .with_position((760.0, 24.0))
             .with_decorations(false)
             .with_transparent(true)
-            .with_always_on_top()
             .with_resizable(false)
             .with_visible(true),
         ..Default::default()

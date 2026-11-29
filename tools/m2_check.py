@@ -47,8 +47,8 @@ def wait_state(want: str, timeout: float, every=0.2) -> dict:
 
 
 def kill_all():
-    subprocess.run(["pkill", "-f", "bivox-core"], capture_output=True)
-    subprocess.run(["pkill", "-f", "bivox_asr.worker"], capture_output=True)
+    subprocess.run(["pkill", "-x", "bivox-core"], capture_output=True)
+    subprocess.run(["pkill", "-f", "[b]ivox_asr.worker"], capture_output=True)
     time.sleep(0.4)
 
 
