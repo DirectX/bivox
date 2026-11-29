@@ -407,6 +407,7 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | Blind-mode desync (autocomplete, bracket-close, caret moves) | verified mode wherever AT-SPI works; append-only bias; clipboard-final downgrade; M3 replay suite finds offenders empirically |
 | GNOME 50 overlay stacking quirks | ephemeral window OK; extension later; XWayland hack parked |
 | Chromium apps w/o a11y | presence of our client triggers a11y auto-enable; else uinput mode |
+| LibreOffice Writer a11y quirks (user-reported M-live) | its EditableText exposes different roles/text-changed semantics; needs a per-app patcher profile in M5 polish (verified via feeds) |
 | torch/CUDA install friction | conda env isolated; ONNX-CPU fallback keeps pipeline green |
 | Ubuntu appindicator icon theme quirks | Adwaita symbolic fallback bundle |
 | 26.04 (dev host) vs 26.10 (declared target) | develop/debug on 26.04.1 / GNOME 50.1; after the 26.10 / GNOME 51 upgrade re-run the M5 acceptance matrix — Shell-extension JS API and overlay quirks may shift |
