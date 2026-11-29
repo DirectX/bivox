@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M2.5 (2026-11-29): core is a headless tray daemon — D-011 color FSM (blue/red/yellow-releaseOK/green), OSD stashed per D-012 → docs/OSD_DESIGN_NOTES.md; M2 suite 9/9. Live text: `bivox-ctl watch` + AT-SPI injector (E2E 8/8). → M3.** This README
+Status: **M3 done 2026-11-29 — patch-engine lab 14/14 (docs/M3_RESULTS.md): model-anchored LCP ops, settle-reads, freeze-on-true-drift; recorder + feed replay working; live injector keeps proven policy (E2E 8/8), unification scheduled in M4. → M4.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 
