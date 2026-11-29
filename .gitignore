@@ -1,0 +1,28 @@
+# Rust
+core/target/
+target/
+*.profraw
+
+# Python / conda
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# models & downloads
+vendor/
+models/
+*.onnx/
+onnx*/
+
+# recorded real-world feeds (contain personal text/audio!)
+feeds/
+*.feed.jsonl
+*.feed.wav
+
+# misc
+*.log
+.DS_Store
+.env
