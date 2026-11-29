@@ -122,6 +122,17 @@ class Worker:
         self.status()
 
     def finalize(self, reason: str):
+        # drain any sub-block remainder so its words reach the decoder
+        if len(self.buf) >= int(0.02 * SR):
+            try:
+                part = self.asr.transcribe_partial(
+                    torch.from_numpy(np.ascontiguousarray(self.buf)))
+                piece = part[self.head].text
+                if piece:
+                    self.last_text += piece
+            except Exception:
+                pass
+            self.buf = np.zeros(0, dtype="float32")
         tail = self.asr.flush()[self.head].text or ""
         text = self.last_text + tail
         self.pub(P.m("asr.final", sid=self.sid, ts=ts(self.now0), text=text,

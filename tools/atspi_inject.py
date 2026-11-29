@@ -205,10 +205,22 @@ def run(sock, app_name, clear, exit_on_final, logpath, a_wait=30.0):
             n_patch += 1
             print(f"\r\033[2K▍ {m['text'][-60:]}", end="", flush=True)
         elif t == "asr.final":
-            r = p.apply(m.get("text", "") or p.committed)
+            want = m.get("text", "") or p.committed
+            p.apply(want)
+            # GTK4 a11y readback lags inserts; settle briefly before exit so
+            # the user sees the verified tail (and we log a real mismatch).
+            deadline = time.time() + 1.0
+            got = p.current()
+            while got != want and time.time() < deadline:
+                time.sleep(0.05)
+                got = p.current()
+            tag = "verified" if got == want else \
+                f"MISMATCH got_len={len(got)} want_len={len(want)}"
+            lat = sorted(h["lat_ms"] for h in p.history)
+            p95 = lat[max(0, int(len(lat) * 0.95) - 1)] if lat else 0
             print(f"\n✔ final [{m.get('reason')}] patches={n_patch} "
                   f"drifts={sum(1 for h in p.history if h['drift'])} "
-                  f"lat_p95={sorted(h['lat_ms'] for h in p.history)[max(0, int(len(p.history)*0.95)-1)] if p.history else 0:.0f}ms")
+                  f"lat_p95={p95:.0f}ms {tag}")
             break
     if log:
         log.close()
