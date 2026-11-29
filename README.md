@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **plan locked, decisions settled 2026-11-29 → starting M0.** This README
+Status: **M0 done 2026-11-29 — metrics crushed every exit criterion (see docs/M0_RESULTS.md): en WER 0.0%, ru→en code-switch perfect in one pass, GPU RTF 0.012, ONNX-CPU RTF 0.02. → M1.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 
