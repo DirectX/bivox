@@ -7,7 +7,10 @@ editable widget of a target app using LCP diffs, with readback verification.
   python3 tools/atspi_inject.py --app gnome-text-editor [--sock PATH]
           [--no-clear] [--exit-on-final] [--log patches.jsonl]
 
-System python3 (needs python3-pyatspi). Reused by tools/e2e_editor_test.py.
+System python3 (needs python3-pyatspi). NOT the conda env — pyatspi is not
+installed there on purpose (it needs the system GI stack):
+    /usr/bin/python3 tools/atspi_inject.py ...
+Reused by tools/e2e_editor_test.py.
 """
 from __future__ import annotations
 
@@ -21,6 +24,17 @@ import pyatspi
 
 
 # ------------------------------------------------------------- widget find
+
+def visible_apps():
+    desk = pyatspi.Registry.getDesktop(0)
+    out = []
+    for i in range(desk.childCount):
+        try:
+            out.append(desk.getChildAtIndex(i).name or "?")
+        except Exception:
+            pass
+    return out
+
 
 def find_app(name_contains: str):
     desk = pyatspi.Registry.getDesktop(0)
@@ -142,7 +156,7 @@ class Patcher:
 
 # -------------------------------------------------------------------- bus
 
-def run(sock, app_name, clear, exit_on_final, logpath):
+def run(sock, app_name, clear, exit_on_final, logpath, a_wait=30.0):
     import socket
 
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -158,13 +172,15 @@ def run(sock, app_name, clear, exit_on_final, logpath):
     f = s.makefile("r")
 
     app = None
-    for _ in range(100):
+    for _ in range(int(a_wait * 10)):
         app = find_app(app_name)
         if app:
             break
         time.sleep(0.1)
     if app is None:
-        print(f"app {app_name!r} not on a11y bus", file=sys.stderr)
+        print(f"app {app_name!r} not on a11y bus after {a_wait:.0f}s — is it RUNNING? "
+              f"(open it first; this test suite closes it on cleanup)\n"
+              f"apps currently on the bus: {visible_apps()}", file=sys.stderr)
         return 3
     acc = find_editable(app)
     if acc is None:
@@ -205,10 +221,12 @@ def main():
     ap.add_argument("--no-clear", action="store_true")
     ap.add_argument("--exit-on-final", action="store_true", default=True)
     ap.add_argument("--log", default=None)
+    ap.add_argument("--wait-sec", type=float, default=30.0,
+                    help="wait for the target app to appear on the a11y bus")
     a = ap.parse_args()
     sock = a.sock or os.path.join(
         os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "bivox", "bus.sock")
-    sys.exit(run(sock, a.app, not a.no_clear, a.exit_on_final, a.log))
+    sys.exit(run(sock, a.app, not a.no_clear, a.exit_on_final, a.log, a.wait_sec))
 
 
 if __name__ == "__main__":
