@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M2 done 2026-11-29 — Rust core 9/9 (docs/M2_RESULTS.md): egui overlay + SNI tray + D-009 FSM + supervisor with respawn on your desktop. → M3.** This README
+Status: **M2.5 (2026-11-29): core is a headless tray daemon — D-011 color FSM (blue/red/yellow-releaseOK/green), OSD stashed per D-012 → docs/OSD_DESIGN_NOTES.md; M2 suite 9/9. Live text: `bivox-ctl watch` + AT-SPI injector (E2E 8/8). → M3.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 
@@ -24,8 +24,12 @@ Mimics the core loop of *Whisper Flow* (macOS), adapted to GNOME/Wayland:
    - **hold** — classic Whisper Flow: session == key-pressed interval;
      release flushes immediately (VAD may only shorten the tail, plus 150 ms
      grace).
-2. Live partial transcription streams into a **fancy semi-transparent overlay**
-   near the pointer.
+2. Live status in the **tray icon color** (D-011: blue armed / red transcribing
+   / yellow release-OK / green committed); live text goes to console
+   (`bivox-ctl watch`) and/or straight into the target app. A Siri-like
+   **text-free bubble** is an M5 shell-extension item (D-012,
+   docs/OSD_DESIGN_NOTES.md) — client-side OSD windows cannot be topmost or
+   positioned on GNOME/Wayland.
 3. Text is written into the **focused application's text field** continuously
    (not only at the end), and finalized on release / endpoint.
 4. Model natively handles **Russian + US English, including code-switching** —
@@ -256,6 +260,9 @@ your idea — endorsed and concretized)
 
 ## 6. Overlay & tray on GNOME 50 (decision matrix)
 
+> **Status (D-012):** OSD window removed from core — matrix below kept as
+> research record; remake = shell-extension bubble in M5. Tray is the UI.
+
 | Approach | Float-above-all | At pointer | Fancy | Cost | Verdict |
 | --- | --- | --- | --- | --- | --- |
 | **egui (eframe) client-side-decor-less window** | usually on top when mapped; no guarantee after focus changes | no (GNOME positions toplevels) | ✅ (shader-ish glow, alpha, anims) | low, pure Rust | **Phase 1** — ephemeral panel mapped at session start is good enough (Whisper Flow shows it only while holding) |
@@ -312,10 +319,11 @@ core (M2/M4) and is purely policy on top of the same bus events.
   **Exit:** ≥4 Hz partials (160 ms packets @ 320 ctx), endpoint ≤ 500 ms,
   endpoint/auto-mode behavior correct on replay fixtures, no drift on long
   mixed ru-en.
-* **M2 — Core skeleton:** Rust workspace, bus client + FSM, SNI tray with
-  pause/quit, egui overlay rendering live text, session start/stop from tray &
-  `ctl`. **Exit:** speak → live overlay on GNOME; kill -9 worker → tray shows
-  error, icon recovers on respawn.
+* **M2 — Core skeleton:** Rust workspace, bus client + FSM, SNI tray, egui
+  overlay, session start/stop from tray & `ctl`. **Exit:** speak → live overlay
+  on GNOME; kill -9 worker → tray shows error, icon recovers on respawn.
+  *(M2.5: overlay removed per D-012 — core is a headless tray daemon with the
+  D-011 color FSM; egui code + lessons stashed in docs/OSD_DESIGN_NOTES.md.)*
 * **M3 — Input feed lab (before touching real apps):** recorder + app emulator
   + replayer harness on Text Editor/Firefox/Chromium/Telegram fixtures; diff
   engine fuzzing (proptest) + replay assertions. **Exit:** replay suite green;
@@ -358,9 +366,10 @@ Your original list, now with investigation answers ✅ / new proposals 🆕:
    extension). Needs 2 one-time sudo changes (`uinput` load, input uaccess
    rule) — **approved 2026-11-29 (D-006)**; exact commands will still be shown for
     confirmation right before running.
-7. 🆕 **Overlay stacking on GNOME:** no layer-shell; egui toplevel “good
-   enough while held”, shell extension later for pixel-perfect pointer-anchored
-   OSD (§6). **Agreed (D-004):** egui first, GNOME extension OSD at M5+.
+7. ✅ **Overlay stacking on GNOME:** empirically killed the idea — mutter
+   ignores client position/topmost requests (window landed centered, covered by
+   any window). egui HUD stashed; **D-012**: no OSD now, tray-color FSM (D-011)
+   + console/injection; M5 = shell-extension bubble (text-free, bottom-right).
 8. 🆕 **Where to run compute:** GPU 3090 Ti (fp16) primary; ONNX-CPU fallback —
    both kept behind the same worker protocol so policy is a config flag.
 9. 🆕 **Punctuation/casing/ITN:** use `e2e` head by default (already formatted);
@@ -426,6 +435,8 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | D-006 | 2026-11-29 | **Sudo approved in principle** (uinput modules-load + input uaccess udev rule); final confirm before execution | no-sudo fallback: toggle + AT-SPI + clipboard |
 | D-007 | 2026-11-29 | Name/location = **`bivox`** @ `~/projects/ai/bivox`; artifacts `bivox-core`, `bivox-ctl`, env `bivox`, device `bivox` | user-chosen |
 | D-008 | 2026-11-29 | Platform = Ubuntu 26.x GNOME/Wayland; develop on 26.04.1 (GNOME 50.1), re-verify post-26.10 (GNOME 51) | §2 |
+| D-011 | 2026-11-29 | **Tray color FSM**: gray idle / blue armed / red transcribing / **yellow release-OK** (auto mode after `release_delay_ms`=1500 ms of speech — key may be released, Telegram-voice semantics) / green committed / dark-red worker down | replaces OSD feedback channel; tooltip mirrors state |
+| D-012 | 2026-11-29 | **No OSD window** (client-side OSD impossible on GNOME/Wayland: stacking+position). Core is headless tray daemon; live text → console + injected app; notifications dropped (noisy, focus-stealing). Bubble remake = M5 shell extension; egui learnings in docs/OSD_DESIGN_NOTES.md | XWayland `_NET_WM_STATE_ABOVE` route untested (parked); layer-shell absent |
 | D-009 | 2026-11-29 | Push-to-talk **auto mode by default** (`ptt_mode=auto`): key may be released while still speaking; VAD silence ≥ `endpoint_silence_ms` (450 ms) auto-commits; re-press commits now; speechless release = silent cancel; **hold mode** = option | classic hold-only rejected as fatiguing; endpoint semantics live in worker, mode policy in core |
 | D-010 | 2026-11-29 | Default hotkey = **Right Alt** (`ptt_hotkey=right-alt`; evdev `KEY_RIGHTALT`, keysym `ISO_Level3_Shift`) — thumb-reachable, optimal for 75 % keyboards lacking right Ctrl. Exact right-side detection requires the evdev path (D-005 phase 1b); gsettings shortcuts cannot distinguish L/R Alt, so the no-sudo fallback uses whatever single combo GNOME allows | user-specified; configurable in TOML (M5) |
 

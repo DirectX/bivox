@@ -22,10 +22,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
-[dependencies.eframe]
-version = "0.31"
-default-features = true
-
 [profile.release]
 lto = true
 strip = true
