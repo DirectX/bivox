@@ -426,6 +426,7 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | D-007 | 2026-11-29 | Name/location = **`bivox`** @ `~/projects/ai/bivox`; artifacts `bivox-core`, `bivox-ctl`, env `bivox`, device `bivox` | user-chosen |
 | D-008 | 2026-11-29 | Platform = Ubuntu 26.x GNOME/Wayland; develop on 26.04.1 (GNOME 50.1), re-verify post-26.10 (GNOME 51) | §2 |
 | D-009 | 2026-11-29 | Push-to-talk **auto mode by default** (`ptt_mode=auto`): key may be released while still speaking; VAD silence ≥ `endpoint_silence_ms` (450 ms) auto-commits; re-press commits now; speechless release = silent cancel; **hold mode** = option | classic hold-only rejected as fatiguing; endpoint semantics live in worker, mode policy in core |
+| D-010 | 2026-11-29 | Default hotkey = **Right Alt** (`ptt_hotkey=right-alt`; evdev `KEY_RIGHTALT`, keysym `ISO_Level3_Shift`) — thumb-reachable, optimal for 75 % keyboards lacking right Ctrl. Exact right-side detection requires the evdev path (D-005 phase 1b); gsettings shortcuts cannot distinguish L/R Alt, so the no-sudo fallback uses whatever single combo GNOME allows | user-specified; configurable in TOML (M5) |
 
 ---
 

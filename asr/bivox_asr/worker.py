@@ -97,6 +97,9 @@ class Worker:
         self.state = "idle"
         self.sid = None
         self.buf = np.zeros(0, dtype="float32")
+        self.vad_hist = np.zeros(0, dtype="float32")
+        self.vad_win = int(self.a.vad_win_s * SR)
+        self.voiced_now = False
         self.last_text = ""
         self.had_speech = False
         self.last_voiced = 0.0
@@ -108,6 +111,8 @@ class Worker:
     def start(self):
         self.asr.reset_state()
         self.buf = np.zeros(0, dtype="float32")
+        self.vad_hist = np.zeros(0, dtype="float32")
+        self.voiced_now = False
         self.sid = uuid.uuid4().hex[:8]
         self.state = "listening"
         self.last_text = ""
@@ -175,16 +180,25 @@ class Worker:
 
     def _block(self, blk: np.ndarray):
         now = time.monotonic()
-        blk_t = torch.from_numpy(np.ascontiguousarray(blk))
-        probs = self.vad.speech_probs(blk_t)
-        probs = np.asarray(probs.cpu() if hasattr(probs, "cpu") else probs)
-        p = float(probs.max()) if probs.size else 0.0
-        voiced = p > self.a.vad_thresh
+        # sliding-window VAD: model was trained on long contexts; per-block
+        # probs on 160 ms fragments are borderline for real mic audio and
+        # caused premature endpoints. Use last 2 s, take the tail frames.
+        self.vad_hist = np.concatenate([self.vad_hist, blk])[-self.vad_win:]
+        probs = self.vad.speech_probs(
+            torch.from_numpy(np.ascontiguousarray(self.vad_hist))
+        )
+        probs = np.asarray(probs.cpu() if hasattr(probs, "cpu") else probs).ravel()
+        tail = probs[-4:] if probs.size else np.array([0.0])
+        p = float(tail.max())
+        # hysteresis: easier to stay voiced than to become voiced
+        thresh = self.a.vad_thresh if not self.voiced_now else self.a.vad_thresh_lo
+        voiced = p > thresh
         if self.state not in ("listening", "speaking"):
             return
         self.pub(P.m("vad.speech", sid=self.sid, ts=ts(self.now0),
                      active=voiced, prob=round(p, 3)))
         if voiced:
+            self.voiced_now = True
             self.last_voiced = now
             if not self.had_speech:
                 self.had_speech = True
@@ -193,7 +207,9 @@ class Worker:
         elif self.had_speech and (now - self.last_voiced) >= self.a.endpoint_ms / 1000:
             self.finalize("endpoint")
             return
-        part = self.asr.transcribe_partial(blk_t)
+        part = self.asr.transcribe_partial(
+            torch.from_numpy(np.ascontiguousarray(blk))
+        )
         piece = part[self.head].text
         if piece:
             self.last_text += piece  # per-packet deltas; cumulative is monotone
@@ -288,7 +304,11 @@ def main():
     ap.add_argument("--ctx", type=int, default=320, choices=(160, 320, 640))
     ap.add_argument("--vad-block-ms", type=int, default=160)
     ap.add_argument("--vad-thresh", type=float, default=0.5)
-    ap.add_argument("--endpoint-ms", type=int, default=450)
+    ap.add_argument("--vad-thresh-lo", type=float, default=0.35,
+                    help="hysteresis low threshold to stay voiced")
+    ap.add_argument("--vad-win-s", type=float, default=2.0,
+                    help="sliding VAD context window seconds")
+    ap.add_argument("--endpoint-ms", type=int, default=600)
     ap.add_argument("--input", default=None, help="PortAudio input device index")
     ap.add_argument("--out", help="jsonl log of all published messages")
     asyncio.run(amain(ap.parse_args()))
