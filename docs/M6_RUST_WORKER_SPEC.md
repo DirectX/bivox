@@ -110,3 +110,13 @@ tiny ndjson writer), mel.rs, frontend.rs (sp piece table), graphs.rs (session
 mgmt + states), rnnt.rs, vad.rs, endpoint.rs (reuse constants). Deps: ort,
 ort-device? no. rustfft, cpal (portaudio backend) or rodio+noise; use cpal.
 serde/serde_json for bus.
+
+## Bench (ort 2.0.0-rc.10, CPU, 32-core Ryzen, 2026-11-30)
+- load full streaming set (4 sessions): **2.5 s** → boot-to-armed <3 s feasible
+- stream_step (encoder, ctx 320, 8 frames): **44.7 ms** per 320 ms audio → RTF 0.14
+- e2e decoder 0.07 ms; joint 0.12 ms per call (window=8)
+- API notes: `Session::builder()?.with_intra_threads(n)?.commit_from_file()`;
+  inputs `ort::inputs![...]` (no `.into()` on Tensor), dynamic lists via
+  `Vec<(String, Value)>`; `Value` NOT Clone — extract tensor and rebuild;
+  shapes: `&Shape` → `.to_vec()`; session fields `inputs/outputs` (not methods).
+- VAD probs: `sigmoid(logits)`, step = hop(160)×subsampling(4) = 640 samples = 40 ms.
