@@ -36,6 +36,45 @@ def visible_apps():
     return out
 
 
+import threading
+
+_FOCUS = {"app": None, "lock": threading.Lock()}
+
+
+def _focus_probe(sec=1.0):
+    """Grab focused application name via a short focus-event probe."""
+    import gi
+    from gi.repository import GLib
+
+    def cb(event):
+        try:
+            app = event.source.getApplication()
+            with _FOCUS["lock"]:
+                _FOCUS["app"] = app.name
+        except Exception:
+            pass
+        return False
+
+    loop = GLib.MainLoop()
+    GLib.timeout_add(int(sec * 1000), loop.quit)
+    try:
+        pyatspi.Registry.registerEventListener(cb, "focus")
+    except Exception:
+        pass
+    # grabFocus-less fallback: also poll state-changed:focused
+    loop.run()
+    with _FOCUS["lock"]:
+        return _FOCUS["app"]
+
+
+def resolve_app(spec: str):
+    if spec != "auto":
+        return find_app(spec)
+    name = _focus_probe() or ""
+    print(f"[inject] focused app resolved: {name!r}", flush=True)
+    return find_app(name) if name else None
+
+
 def find_app(name_contains: str):
     desk = pyatspi.Registry.getDesktop(0)
     for i in range(desk.childCount):
@@ -175,10 +214,13 @@ def run(sock, app_name, clear, exit_on_final, logpath, a_wait=30.0):
 
     app = None
     for _ in range(int(a_wait * 10)):
-        app = find_app(app_name)
+        app = resolve_app(app_name)
         if app:
             break
-        time.sleep(0.1)
+        if app_name != "auto":
+            time.sleep(0.1)
+        else:
+            break  # auto: one resolution attempt is enough
     if app is None:
         print(f"app {app_name!r} not on a11y bus after {a_wait:.0f}s — is it RUNNING? "
               f"(open it first; this test suite closes it on cleanup)\n"

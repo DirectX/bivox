@@ -132,6 +132,10 @@ pub struct CtrlReq {
     pub op: String,
     #[serde(default)]
     pub mode: Option<String>,
+    #[serde(default)]
+    pub ctx_ms: Option<u64>,
+    #[serde(default)]
+    pub head: Option<String>,
 }
 
 pub fn spawn_ctrl(ops_tx: Sender<CtrlReq>, snapshot: Arc<Mutex<Value>>) -> PathBuf {
@@ -185,7 +189,6 @@ impl Supervisor {
     }
 
     pub fn start(&mut self, python: &str, repo: &str, extra: &[String]) {
-        std::fs::create_dir_all(format!("{repo}/runs")).ok();
         let out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -207,6 +210,32 @@ impl Supervisor {
                 self.failed = true;
             }
         }
+    }
+
+    /// Spawn an arbitrary supervised command (patcher etc.) -> runs/<logname>.out
+    pub fn start_cmd(&mut self, cmd: &str, args: &[String], repo: &str, logname: &str) {
+        std::fs::create_dir_all(format!("{repo}/runs")).ok();
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(format!("{repo}/runs/{logname}.out"))
+            .expect("open runs log");
+        let err = out.try_clone().unwrap();
+        match Command::new(cmd).args(args).stdout(Stdio::from(out)).stderr(Stdio::from(err)).spawn()
+        {
+            Ok(child) => self.child = Some(child),
+            Err(e) => {
+                eprintln!("[supervisor] spawn {cmd} failed: {e}");
+                self.failed = true;
+            }
+        }
+    }
+
+    pub fn kill(&mut self) {
+        if let Some(ch) = self.child.as_mut() {
+            let _ = ch.kill();
+        }
+        self.child = None;
     }
 
     /// Poll child; returns Some(exit_code) exactly once per death.

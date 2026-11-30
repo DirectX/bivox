@@ -9,16 +9,38 @@ fn main() {
     let mode = it.next();
     if !matches!(
         op.as_str(),
-        "start" | "stop" | "cancel" | "toggle" | "status" | "quit"
+        "start" | "stop" | "cancel" | "toggle" | "status" | "quit" | "config"
     ) {
         eprintln!("usage: bivox-ctl start|stop|cancel|toggle|status|quit [auto|hold]");
+        eprintln!("       bivox-ctl config ctx_ms=160|320|640 head=e2e|raw");
         std::process::exit(2);
     }
     let path = bivox::runtime_dir("core.sock");
     let mut s = UnixStream::connect(&path).unwrap_or_else(|e| panic!(
         "cannot reach {} ({e})\n  -> bivox-core is not running. Start it:  scripts/mic_test.sh\n     (or core/target/debug/bivox-core &)",
         path.display()));
-    let req = json!({"op": op, "mode": mode});
+    let mut req = json!({"op": op, "mode": mode});
+    if op == "config" {
+        req = json!({"op": "config"});
+        if let Some(m) = mode.as_ref().filter(|m| !m.is_empty()) {
+            if let Some((k, v)) = m.split_once('=') {
+                match k {
+                    "ctx_ms" => req["ctx_ms"] = json!(v.parse::<u64>().unwrap_or(320)),
+                    "head" => req["head"] = json!(v),
+                    _ => {}
+                }
+            }
+        }
+        for kv in it {
+            if let Some((k, v)) = kv.split_once('=') {
+                match k {
+                    "ctx_ms" => req["ctx_ms"] = json!(v.parse::<u64>().unwrap_or(320)),
+                    "head" => req["head"] = json!(v),
+                    _ => {}
+                }
+            }
+        }
+    }
     writeln!(s, "{req}").unwrap();
     s.flush().unwrap();
     if let Some(Ok(line)) = BufReader::new(s).lines().next() {

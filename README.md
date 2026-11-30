@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M3 done 2026-11-29 — patch-engine lab 14/14 (docs/M3_RESULTS.md): model-anchored LCP ops, settle-reads, freeze-on-true-drift; recorder + feed replay working; live injector keeps proven policy (E2E 8/8), unification scheduled in M4. → M4.** This README
+Status: **M5 done — config+hot-switch, auto-patcher, 16/16 full-chain soak, systemd autostart, installer (docs/M5_RESULTS.md). Right-Alt live. Feature-complete v1 (US/en auto dictation, Whisper-Flow-class). Deferred polish: LibreOffice profile, uinput fallback, OSD extension.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=BiVox core (tray daemon + ASR supervisor)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@REPO@/core/target/release/bivox-core --config @REPO@/config.toml
+Restart=on-failure
+RestartSec=2
+Nice=5
+
+[Install]
+WantedBy=graphical-session.target

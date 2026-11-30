@@ -1,0 +1,19 @@
+# BiVox configuration (TOML, flat keys). Read by bivox-core + worker.
+# All keys optional — defaults shown. Restart core after changes (or use ctl).
+
+[core]
+ptt_mode = "auto"           # "auto" | "hold"         (D-009)
+ptt_hotkey = "right-alt"    # documented; hotkey binary fixed to KEY_RIGHTALT (D-010)
+release_delay_ms = 1500     # yellow release-OK after this much speech (D-011)
+endpoint_ms = 600           # VAD silence -> asr.final
+autostart_patcher = "auto"  # "" (off) | "auto" (focused app) | "<app name>"
+patcher_python = "/usr/bin/python3"   # system python (has pyatspi)
+
+[worker]
+device = "cuda:0"           # or "cpu"
+ctx_ms = 320                # 160 | 320 | 640 (future context)
+head = "e2e"                # "e2e" formatted | "raw" plain
+vad_thresh = 0.5
+vad_thresh_lo = 0.35
+vad_win_s = 2.0
+input = ""                  # PortAudio device index, empty = default

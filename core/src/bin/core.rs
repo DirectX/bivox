@@ -58,6 +58,52 @@ struct Args {
     repo: String,
     worker_extra: Vec<String>,
     release_delay_ms: u64,
+    config: Config,
+}
+
+/// Minimal flat TOML reader: key = "value" lines under [sections], # comments.
+#[derive(Debug, Clone)]
+struct Config {
+    kv: std::collections::HashMap<String, String>,
+}
+
+impl Config {
+    fn load(path: &str) -> Config {
+        let mut kv = std::collections::HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let mut section = String::new();
+            for raw in text.lines() {
+                let l = raw.trim();
+                if l.is_empty() || l.starts_with('#') {
+                    continue;
+                }
+                if l.starts_with('[') && l.ends_with(']') {
+                    section = l[1..l.len() - 1].trim().to_string();
+                    continue;
+                }
+                if let Some((k, v)) = l.split_once('=') {
+                    let v = v.split('#').next().unwrap_or("").trim();
+                    let v = v.trim_matches('"').to_string();
+                    let key = if section.is_empty() {
+                        k.trim().to_string()
+                    } else {
+                        format!("{section}.{}", k.trim())
+                    };
+                    kv.insert(key, v);
+                }
+            }
+        }
+        Config { kv }
+    }
+    fn get(&self, key: &str) -> Option<&String> {
+        self.kv.get(key)
+    }
+    fn str_or(&self, key: &str, def: &str) -> String {
+        self.get(key).cloned().unwrap_or_else(|| def.to_string())
+    }
+    fn u64_or(&self, key: &str, def: u64) -> u64 {
+        self.get(key).and_then(|v| v.parse().ok()).unwrap_or(def)
+    }
 }
 
 fn parse_args() -> Args {
@@ -68,24 +114,80 @@ fn parse_args() -> Args {
         repo: std::env::var("BIVOX_REPO")
             .unwrap_or_else(|_| "/home/denis/projects/ai/bivox".into()),
         worker_extra: vec![],
-        release_delay_ms: std::env::var("BIVOX_RELEASE_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1500),
+        release_delay_ms: 0,
+        config: Config::load("/nonexistent"),
     };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < argv.len() {
+        let take = |i: &mut usize| -> Option<String> {
+            *i += 1;
+            argv.get(*i).cloned()
+        };
+        match argv[i].as_str() {
             "--no-spawn" => a.spawn = false,
-            "--python" => a.python = it.next().expect("--python <path>"),
-            "--repo" => a.repo = it.next().expect("--repo <path>"),
-            "--release-delay-ms" => {
-                a.release_delay_ms = it.next().expect("ms").parse().unwrap_or(1500)
+            "--python" => {
+                if let Some(v) = take(&mut i) {
+                    a.python = v
+                }
             }
-            "--worker-extra" => a.worker_extra = it.by_ref().collect(),
+            "--repo" => {
+                if let Some(v) = take(&mut i) {
+                    a.repo = v
+                }
+            }
+            "--config" => {
+                if let Some(v) = take(&mut i) {
+                    a.config = Config::load(&v)
+                }
+            }
+            "--release-delay-ms" => {
+                if let Some(v) = take(&mut i) {
+                    a.release_delay_ms = v.parse().unwrap_or(0)
+                }
+            }
+            "--worker-extra" => {
+                a.worker_extra = argv[i + 1..].to_vec();
+                break;
+            }
             other => eprintln!("[core] ignoring arg {other}"),
         }
+        i += 1;
     }
+    if a.release_delay_ms == 0 {
+        a.release_delay_ms = std::env::var("BIVOX_RELEASE_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| a.config.u64_or("core.release_delay_ms", 1500));
+    }
+    // worker flags from config (CLI --worker-extra wins via later push)
+    let mut extra: Vec<String> = vec![];
+    if let Some(d) = a.config.get("worker.device") {
+        if d == "cpu" {
+            extra.push("--cpu".into());
+        } else if d != "cuda:0" {
+            extra.extend(["--device".into(), d.clone()]);
+        }
+    }
+    if let Some(v) = a.config.get("worker.ctx_ms") {
+        extra.extend(["--ctx".into(), v.clone()]);
+    }
+    if let Some(v) = a.config.get("worker.vad_thresh") {
+        extra.extend(["--vad-thresh".into(), v.clone()]);
+    }
+    if let Some(v) = a.config.get("worker.vad_thresh_lo") {
+        extra.extend(["--vad-thresh-lo".into(), v.clone()]);
+    }
+    if let Some(v) = a.config.get("worker.vad_win_s") {
+        extra.extend(["--vad-win-s".into(), v.clone()]);
+    }
+    if let Some(v) = a.config.get("worker.input") {
+        if !v.is_empty() {
+            extra.extend(["--input".into(), v.clone()]);
+        }
+    }
+    extra.extend(std::mem::take(&mut a.worker_extra));
+    a.worker_extra = extra;
     a
 }
 
@@ -150,6 +252,7 @@ struct Daemon {
     bus: BusHandle,
     snap: Arc<Mutex<serde_json::Value>>,
     sup: Supervisor,
+    patch_sup: Supervisor,
     args: Args,
     tray: TrayIcon,
     m_auto: MenuItem,
@@ -178,11 +281,35 @@ impl Daemon {
             self.send_session("start");
             self.st = St::Listening;
             self.note(&format!("session start mode={m:?}"));
+            self.spawn_patcher();
         } else {
             self.st = St::WorkerDown;
             self.note("cannot start: worker bus down");
         }
         self.refresh_tray();
+    }
+
+    /// config core.autostart_patcher: "" = off | "auto" | "<app name substring>"
+    fn spawn_patcher(&mut self) {
+        let mode = self.args.config.str_or("core.autostart_patcher", "");
+        if mode.is_empty() || self.patch_sup.child.is_some() {
+            return;
+        }
+        // fresh focus resolution each session
+        self.patch_sup.kill();
+        let py = self.args.config.str_or("core.patcher_python", "/usr/bin/python3");
+        let wait = if mode == "auto" { "2" } else { "6" };
+        let args: Vec<String> = vec![
+            format!("{}/tools/atspi_inject.py", self.args.repo),
+            "--app".into(),
+            mode.clone(),
+            "--wait-sec".into(),
+            wait.into(),
+            "--log".into(),
+            format!("{}/runs/patches.jsonl", self.args.repo),
+        ];
+        self.patch_sup.start_cmd(&py, &args, &self.args.repo, "patcher");
+        self.note(&format!("patcher spawned (app={mode})"));
     }
 
     fn toggle(&mut self, m: Mode) {
@@ -338,6 +465,18 @@ impl Daemon {
                     _ => {}
                 }
             }
+            "config" => {
+                // hot-switch worker knobs via bus ctl.config (M5)
+                let mut m = json!({"t": "ctl.config"});
+                if let Some(v) = req.ctx_ms {
+                    m["ctx_ms"] = json!(v);
+                }
+                if let Some(v) = req.head {
+                    m["head"] = json!(v);
+                }
+                self.note(&format!("ctl.config forwarded: {m}"));
+                self.bus.send(m);
+            }
             "status" => {}
             "quit" => {
                 self.note("quit requested via ctl");
@@ -377,6 +516,8 @@ impl Daemon {
             self.release_ok = true;
             self.note("release-OK: key may be released, recording continues");
         }
+        // patcher exits on asr.final by itself; reap silently
+        let _ = self.patch_sup.poll_death();
         // ended -> idle
         if self.st == St::Ended
             && self.ended_at.map_or(false, |t| t.elapsed() > Duration::from_secs(3))
@@ -419,6 +560,7 @@ impl Daemon {
     }
 
     fn shutdown(&mut self) {
+        self.patch_sup.kill();
         if let Some(ch) = self.sup.child.as_mut() {
             let _ = ch.kill();
         }
@@ -476,6 +618,7 @@ fn main() -> ExitCode {
         bus,
         snap,
         sup,
+        patch_sup: Supervisor::new(),
         args,
         tray,
         m_auto,
