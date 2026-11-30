@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M5 done — config+hot-switch, auto-patcher, 16/16 full-chain soak, systemd autostart, installer (docs/M5_RESULTS.md). Right-Alt live. Feature-complete v1 (US/en auto dictation, Whisper-Flow-class). Deferred polish: LibreOffice profile, uinput fallback, OSD extension.** This README
+Status: **M5 done 2026-11-30 — config + hot-switch, append-anchored auto-patcher (data-safe), single-instance guard, systemd autostart, installer; hardened stress 4/4, E2E 8/8, suites: M1 21/21 · M2 9/9 · M3 14/14 · hotkey 9/9 (docs/M5_RESULTS.md). Right-Alt live. Feature-complete v1.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 

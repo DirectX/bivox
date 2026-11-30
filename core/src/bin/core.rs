@@ -422,6 +422,15 @@ impl Daemon {
             }
             InMsg::W(WMsg::Status { state, source }) => {
                 self.note(&format!("worker status: {state:?} src={source:?}"));
+                // worker-initiated session (e.g. --auto-ctl): adopt FSM so
+                // patcher autostart + tray colors work without core.start()
+                if state.as_deref() == Some("listening") && !self.st.active() {
+                    self.st = St::Listening;
+                    self.speech_at = None;
+                    self.release_ok = false;
+                    self.spawn_patcher();
+                    self.refresh_tray();
+                }
             }
             InMsg::W(WMsg::Other) => {}
         }
@@ -570,6 +579,26 @@ impl Daemon {
 
 fn main() -> ExitCode {
     let args = parse_args();
+    // single-instance guard: refuse to start if another live core owns the socket
+    {
+        use std::io::{BufRead, BufReader, Write};
+        let path = runtime_dir("core.sock");
+        if let Ok(mut probe) = std::os::unix::net::UnixStream::connect(&path) {
+            let _ = probe.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = writeln!(probe, "{{\"op\":\"status\"}}");
+            let mut line = String::new();
+            let got = BufReader::new(&mut probe)
+                .read_line(&mut line)
+                .unwrap_or(0);
+            if got > 0 && line.contains("\"ok\"") {
+                eprintln!(
+                    "[core] another bivox-core is already running ({}) — exiting. Stop it first: bivox-ctl quit or systemctl --user stop bivox-core",
+                    path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let (ev_tx, ev_rx) = channel();
     let bus = spawn_bus(ev_tx);
     let (ops_tx, ops_rx) = channel();
