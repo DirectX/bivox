@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -99,6 +100,8 @@ def main():
     cfg = re.sub(r'autostart_patcher\s*=\s*"[^"]*"',
                  f'autostart_patcher = "{a.app}"',
                  (ROOT / "config.toml").read_text())
+    if os.environ.get("BIVOX_RS_BACKEND"):
+        cfg += "\n[core]\nworker_backend = \"rust\"\n"
     tmp = ROOT / "runs/stress_config.toml"
     tmp.write_text(cfg)
     assert f'"{a.app}"' in tmp.read_text(), "config rewrite failed"

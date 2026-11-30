@@ -22,6 +22,11 @@ from bivox_asr import protocol as P  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs"
 PY = sys.executable
+RS = os.environ.get("BIVOX_WORKER_CMD")  # e.g. asr-rs/target/debug/asr-worker
+
+
+def wcmd():
+    return [RS] if RS else [PY, "-m", "bivox_asr.worker"]
 results: list[tuple[bool, str]] = []
 
 
@@ -42,7 +47,7 @@ async def scenario(name, wav=None, extra=(), ctl_fn=None, mic=False, timeout=120
     sock = f"/tmp/bivox-check-{name}.sock"
     env = dict(os.environ, BIVOX_SOCK=sock, PYTHONPATH="asr")
     out = RUNS / f"{name}.jsonl"
-    args = [PY, "-m", "bivox_asr.worker", "--out", str(out),
+    args = wcmd() + ["--out", str(out),
             "--exit-after", "0.3"]
     if mic:
         args += ["--input", "0"] if False else []
@@ -185,7 +190,7 @@ async def main():
     sock = "/tmp/bivox-check-D.sock"
     env = dict(os.environ, BIVOX_SOCK=sock, PYTHONPATH="asr")
     proc = subprocess.Popen(
-        [PY, "-m", "bivox_asr.worker", "--wav", str(ROOT / "samples/ru_short.wav"),
+        wcmd() + ["--wav", str(ROOT / "samples/ru_short.wav"),
          "--speed", "2", "--exit-after", "0.3", "--out", str(RUNS / "D.jsonl")],
         env=env, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     msgs = []
@@ -251,7 +256,7 @@ async def main():
 async def scenario_mic():
     sock = "/tmp/bivox-check-F.sock"
     env = dict(os.environ, BIVOX_SOCK=sock, PYTHONPATH="asr")
-    proc = subprocess.Popen([PY, "-m", "bivox_asr.worker"], env=env, cwd=ROOT,
+    proc = subprocess.Popen(wcmd(), env=env, cwd=ROOT,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     msgs = []
     try:

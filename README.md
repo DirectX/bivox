@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **v1 feature-complete (M5 ✅, suites green). → M6: all-Rust ONNX runtime (`ort`, CUDA-if-available) + deb package with integrated weights, GitHub Releases first (plan §13).** This README
+Status: **M6.1 ✅ all-Rust ONNX worker (ort, CPU RTF 0.14, G1–G4 green, torch/conda gone from runtime — docs/M6_1_RESULTS.md). → M6.2 deb packaging.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 

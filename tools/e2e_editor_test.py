@@ -21,7 +21,8 @@ from atspi_inject import find_app, find_editable, Patcher  # noqa
 
 SOCK = "/tmp/bivox-e2e.sock"
 ROOT = Path(__file__).resolve().parents[1]
-PYW = "/home/denis/miniconda3/envs/bivox/bin/python"
+PYW = os.environ.get("BIVOX_WORKER_CMD") or "/home/denis/miniconda3/envs/bivox/bin/python"
+IS_RS = bool(os.environ.get("BIVOX_WORKER_CMD"))
 
 ok = []
 def check(cond, name, detail=""):
@@ -63,11 +64,11 @@ def main():
 
     # 2) worker
     env = dict(os.environ, BIVOX_SOCK=SOCK, PYTHONPATH="asr")
+    wargs = ([PYW] if IS_RS else [PYW, "-m", "bivox_asr.worker"]) + [
+        "--wav", "samples/mixed_tail_silence.wav", "--speed", "1", "--auto-ctl",
+        "--endpoint-ms", "2000", "--exit-after", "3"]
     w = subprocess.Popen(
-        [PYW, "-m", "bivox_asr.worker", "--wav",
-         "samples/mixed_tail_silence.wav", "--speed", "1", "--auto-ctl",
-         "--endpoint-ms", "2000", "--exit-after", "3"],
-        env=env, cwd=ROOT,
+        wargs, env=env, cwd=ROOT,
         stdout=open(ROOT / "runs" / "e2e_worker.out", "w"),
         stderr=subprocess.STDOUT)
 

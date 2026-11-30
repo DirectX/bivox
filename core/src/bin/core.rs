@@ -389,7 +389,15 @@ impl Daemon {
                 self.refresh_tray();
             }
             InMsg::W(WMsg::Partial { text, .. }) => {
+                // adopt worker-initiated sessions even if we missed the
+                // `listening` status (fast rust worker can beat our connect)
+                if !self.st.active() && self.st != St::WorkerDown && self.st != St::Ended {
+                    self.note("adopting worker-initiated session (partial)");
+                    self.spawn_patcher();
+                }
                 if self.st == St::Listening {
+                    self.st = St::Speaking;
+                } else if self.st == St::Idle {
                     self.st = St::Speaking;
                 }
                 if self.speech_at.is_none() {
@@ -513,6 +521,21 @@ impl Daemon {
         false
     }
 
+    fn start_worker(&mut self) {
+        let backend = self.args.config.str_or("core.worker_backend", "python");
+        if backend == "rust" {
+            let bin = self.args.config.str_or(
+                "core.worker_binary",
+                &format!("{}/asr-rs/target/release/asr-worker", self.args.repo));
+            self.sup.start_cmd(&bin, &self.args.worker_extra, &self.args.repo, "worker");
+            self.note(&format!("worker spawned (rust: {bin})"));
+        } else {
+            self.sup
+                .start(&self.args.python, &self.args.repo, &self.args.worker_extra);
+            self.note("worker spawned (python)");
+        }
+    }
+
     fn tick(&mut self) {
         // release-OK transition (D-011 yellow)
         if self.st == St::Speaking
@@ -559,8 +582,7 @@ impl Daemon {
         if let Some(at) = self.restart_pending {
             if Instant::now() >= at {
                 self.restart_pending = None;
-                self.sup
-                    .start(&self.args.python, &self.args.repo, &self.args.worker_extra);
+                self.start_worker();
                 self.started_at = Some(Instant::now());
                 self.note("worker restarted");
             }
@@ -608,7 +630,17 @@ fn main() -> ExitCode {
 
     let mut sup = Supervisor::new();
     let started_at = if args.spawn {
-        sup.start(&args.python, &args.repo, &args.worker_extra);
+        let backend = args.config.str_or("core.worker_backend", "python");
+        if backend == "rust" {
+            let bin = args.config.str_or(
+                "core.worker_binary",
+                &format!("{}/asr-rs/target/release/asr-worker", args.repo));
+            sup.start_cmd(&bin, &args.worker_extra, &args.repo, "worker");
+            println!("[core] worker spawned (rust: {bin})");
+        } else {
+            sup.start(&args.python, &args.repo, &args.worker_extra);
+            println!("[core] worker spawned (python)");
+        }
         Some(Instant::now())
     } else {
         None
