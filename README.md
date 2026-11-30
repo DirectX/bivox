@@ -440,6 +440,10 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | D-008 | 2026-11-29 | Platform = Ubuntu 26.x GNOME/Wayland; develop on 26.04.1 (GNOME 50.1), re-verify post-26.10 (GNOME 51) | §2 |
 | D-011 | 2026-11-29 | **Tray color FSM**: gray idle / blue armed / red transcribing / **yellow release-OK** (auto mode after `release_delay_ms`=1500 ms of speech — key may be released, Telegram-voice semantics) / green committed / dark-red worker down | replaces OSD feedback channel; tooltip mirrors state |
 | D-013 | 2026-11-30 | **M6.1 runtime move:** Rust `asr-worker` on `ort` (ONNX), CUDA-EP probe + CPU fallback; conda/torch demoted to dev-only reference for parity gates G1–G4; bus protocol unchanged | torch runtime keeps 2 GB env + driver coupling; CPU RTF 0.02 already product-grade |
+| D-015 | 2026-11-30 | deb layout: **split `bivox` + `bivox-models`** pkgs, same release | fat single / thin+download rejected: update size vs offline-install balance |
+| D-016 | 2026-11-30 | **CPU-only ORT for v0.2.0**; cuda variant deferred to v0.3 (probe+fallback already in design) | ship-now variants rejected: cudnn bundling + CI cost for marginal latency |
+| D-017 | 2026-11-30 | **amd64 only** initial arch | arm64 untested-hardware risk deferred until a device exists |
+| D-018 | 2026-11-30 | **Public GitHub repo** for releases/CI; history scrub before push | private-until-built rejected: CI needs public runner convenience + journey docs are valuable |
 | D-014 | 2026-11-30 | **M6.2 delivery:** deb with integrated MIT weights → **GitHub Releases first** (v0.2.0), fat-vs-split + cuda variant = open Qs §14; postinst = uinput/udev only, no user-mods | apt repo later; AppImage/tar.zst as portable companion |
 | D-012 | 2026-11-29 | **No OSD window** (client-side OSD impossible on GNOME/Wayland: stacking+position). Core is headless tray daemon; live text → console + injected app; notifications dropped (noisy, focus-stealing). Bubble remake = M5 shell extension; egui learnings in docs/OSD_DESIGN_NOTES.md | XWayland `_NET_WM_STATE_ABOVE` route untested (parked); layer-shell absent |
 | D-009 | 2026-11-29 | Push-to-talk **auto mode by default** (`ptt_mode=auto`): key may be released while still speaking; VAD silence ≥ `endpoint_silence_ms` (450 ms) auto-commits; re-press commits now; speechless release = silent cancel; **hold mode** = option | classic hold-only rejected as fatiguing; endpoint semantics live in worker, mode policy in core |
@@ -494,18 +498,22 @@ match (mitigate: golden vectors); ONNX Runtime CUDA EP needs bundled
 cudnn9/cublas — ship as optional variant (§ M6.2).
 
 ### M6.2 — deb package with integrated weights (MIT allows redistribution)
-- **Artifacts:** `bivox_<ver>_amd64.deb` (+ `.tar.zst` appimage-ish portable)
-  published to **GitHub Releases first** (tag `v0.2.0`), with SHA256SUMS;
-  apt repo (Cloudsmith/GH-Pages-apt) later, out of scope.
+- **Artifacts (D-015..D-018):** split pair **`bivox_<ver>_amd64.deb`** (binaries
+  ~10 MB) + **`bivox-models_<ver>_all.deb`** (~700 MB data pkg, Recommends
+  relation) — both in one GitHub Release (tag `v0.2.0`) with SHA256SUMS; plus
+  portable `.tar.zst`. **amd64 only** for now. **CPU-only ORT** for v0.2.0;
+  `bivox-cuda` may follow in v0.3 (runtime probe + silent CPU fallback keeps
+  the same code path either way). Public GitHub repo + Actions CI. apt repo
+  (Cloudsmith/GH-Pages-apt) later, out of scope.
 - **Layout:** binaries `/usr/bin/bivox-{core,ctl,hotkey,asr-worker}`;
   ONNX data `/usr/share/bivox/models/` (~0.7 GB: v4-rnnt streaming graphs +
   vad + tokenizers); systemd user units + autostart; tray icon; udev rule
   file. Dependencies: `libasound2`, `libpipewire`, `wl-clipboard`,
   `python3 {python3-gi,python3-pyatspi}` (injector only), `ca-certificates`.
   **No conda, no torch anywhere in the installed product.**
-- **Variants:** `bivox` = CPU ORT (works everywhere, RTF 0.02);
-  `bivox-cuda` (later, optional) = bundled CUDA EP libs; runtime probe,
-  silent fallback to CPU — matching M6.1 provider logic.
+- **Models pkg layout:** `/usr/share/bivox/models/*.onnx|*.yaml|*.model` —
+  versioned together with app via release tag; app reads BIVOX_MODELS_DIR
+  override (dev/tests) → system path → ~/.local/share fallback.
 - **postinst (root by design):** installs modules-load.d uinput line,
   99-bivox.rules, reloads udev; prints `usermod -aG input <user>` hint
   (never auto-modifies users); `systemctl --user enable` via user marker or
@@ -526,16 +534,16 @@ cudnn9/cublas — ship as optional variant (§ M6.2).
 3. Boot-to-ready (session armed) < 3 s after login (no 9 s model load —
    ONNX mmap warm-up + tiny VAD first).
 
-## 14. Open questions for M6 (asked 2026-11-30)
+## 14. M6 decisions (asked & settled 2026-11-30)
 
-1. **Weights in the .deb** (~0.7 GB asset): single fat deb vs split
-   `bivox` + `bivox-models`? (GH Releases handle either; split = lighter
-   updates, more apt complexity.)
-2. **CUDA variant**: build now (bigger CI + cudnn bundling) or ship M6.0
-   CPU-only (RTF 0.02 is already 50× realtime) and add `bivox-cuda` after?
-3. **Target archs**: amd64 only, or arm64 too (ORT prebuilts exist; our
-   3090 box can't test arm64 well)?
-4. GitHub repo: keep private, or publish `bivox` repo now (releases need it)?
+1. ✅ **Split packages** — `bivox` (code) + `bivox-models` (data): lighter app
+   updates, one release holds both (D-015).
+2. ✅ **CPU-only for v0.2.0** — RTF 0.02 already 50× realtime; `bivox-cuda`
+   candidate for v0.3, same code path (D-016).
+3. ✅ **amd64 only** initially; arm64 on demand with real test hardware (D-017).
+4. ✅ **Public GitHub repo** — required for Releases + Actions CI; MIT-clean;
+   push at M6.2 execution after final history scrub (feeds/ stay gitignored)
+   (D-018).
 
 ---
 
