@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M5 done 2026-11-30 — config + hot-switch, append-anchored auto-patcher (data-safe), single-instance guard, systemd autostart, installer; hardened stress 4/4, E2E 8/8, suites: M1 21/21 · M2 9/9 · M3 14/14 · hotkey 9/9 (docs/M5_RESULTS.md). Right-Alt live. Feature-complete v1.** This README
+Status: **v1 feature-complete (M5 ✅, suites green). → M6: all-Rust ONNX runtime (`ort`, CUDA-if-available) + deb package with integrated weights, GitHub Releases first (plan §13).** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 
@@ -419,6 +419,9 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | LibreOffice Writer a11y quirks (user-reported M-live) | its EditableText exposes different roles/text-changed semantics; needs a per-app patcher profile in M5 polish (verified via feeds) |
 | torch/CUDA install friction | conda env isolated; ONNX-CPU fallback keeps pipeline green |
 | Ubuntu appindicator icon theme quirks | Adwaita symbolic fallback bundle |
+| ONNX↔torch parity drift (frontend/SP detok) | golden-vector gates G1–G2 block default switch; python worker stays selectable via config |
+| ORT CUDA EP lib coupling (cudnn) in deb | CPU-first release; cuda variant isolated package, silent fallback |
+| D-013/D-014 scope creep | exit criteria in §13 are hard; anything else = M7 |
 | 26.04 (dev host) vs 26.10 (declared target) | develop/debug on 26.04.1 / GNOME 50.1; after the 26.10 / GNOME 51 upgrade re-run the M5 acceptance matrix — Shell-extension JS API and overlay quirks may shift |
 
 ---
@@ -436,9 +439,103 @@ sudo udevadm …  # rules: KERNEL=="uinput" MODE 0660 GROUP input; uaccess INPUT
 | D-007 | 2026-11-29 | Name/location = **`bivox`** @ `~/projects/ai/bivox`; artifacts `bivox-core`, `bivox-ctl`, env `bivox`, device `bivox` | user-chosen |
 | D-008 | 2026-11-29 | Platform = Ubuntu 26.x GNOME/Wayland; develop on 26.04.1 (GNOME 50.1), re-verify post-26.10 (GNOME 51) | §2 |
 | D-011 | 2026-11-29 | **Tray color FSM**: gray idle / blue armed / red transcribing / **yellow release-OK** (auto mode after `release_delay_ms`=1500 ms of speech — key may be released, Telegram-voice semantics) / green committed / dark-red worker down | replaces OSD feedback channel; tooltip mirrors state |
+| D-013 | 2026-11-30 | **M6.1 runtime move:** Rust `asr-worker` on `ort` (ONNX), CUDA-EP probe + CPU fallback; conda/torch demoted to dev-only reference for parity gates G1–G4; bus protocol unchanged | torch runtime keeps 2 GB env + driver coupling; CPU RTF 0.02 already product-grade |
+| D-014 | 2026-11-30 | **M6.2 delivery:** deb with integrated MIT weights → **GitHub Releases first** (v0.2.0), fat-vs-split + cuda variant = open Qs §14; postinst = uinput/udev only, no user-mods | apt repo later; AppImage/tar.zst as portable companion |
 | D-012 | 2026-11-29 | **No OSD window** (client-side OSD impossible on GNOME/Wayland: stacking+position). Core is headless tray daemon; live text → console + injected app; notifications dropped (noisy, focus-stealing). Bubble remake = M5 shell extension; egui learnings in docs/OSD_DESIGN_NOTES.md | XWayland `_NET_WM_STATE_ABOVE` route untested (parked); layer-shell absent |
 | D-009 | 2026-11-29 | Push-to-talk **auto mode by default** (`ptt_mode=auto`): key may be released while still speaking; VAD silence ≥ `endpoint_silence_ms` (450 ms) auto-commits; re-press commits now; speechless release = silent cancel; **hold mode** = option | classic hold-only rejected as fatiguing; endpoint semantics live in worker, mode policy in core |
 | D-010 | 2026-11-29 | Default hotkey = **Right Alt** (`ptt_hotkey=right-alt`; evdev `KEY_RIGHTALT`, keysym `ISO_Level3_Shift`) — thumb-reachable, optimal for 75 % keyboards lacking right Ctrl. Exact right-side detection requires the evdev path (D-005 phase 1b); gsettings shortcuts cannot distinguish L/R Alt, so the no-sudo fallback uses whatever single combo GNOME allows | user-specified; configurable in TOML (M5) |
+
+---
+
+## 13. M6 plan — production runtime & packaging (2 major tasks)
+
+### M6.1 — Complete move to ONNX: drop conda/torch; Rust worker on `ort`
+Evidence (investigated 2026-11-30): GigaAM ships **streaming ONNX export**
+(`to_onnx(streaming=True)`) whose graphs carry **state tensors as
+inputs/outputs** (encoder chunk/conv caches, predictor RNN state);
+`OnnxGigaAMStreaming` keeps the same semantics as the torch stream, and ONNX
+Runtime already does CUDA-EP with automatic CPU fallback (`_providers_list`).
+Measured CPU baseline: full-context RTF 0.02 (≈50× realtime) — CPU is a
+complete product, CUDA is a latency/parallelism bonus.
+
+```
+gigaam-onnx-export (python, dev-only)     asr-worker-rs (Rust, runtime)
+┌───────────────────────────────┐         ┌────────────────────────────────┐
+│ v4_rnnt: encoder_streaming,   │  .onnx  │ PortAudio/pipewire capture     │
+│ predictor, joint, advance(?), │────────▶│ FeatureExtractor (rustfft +    │
+│ vad, tokenizers .model, yaml  │  +yaml  │   mel from cfg)  [parity gate] │
+│ (python reference kept for    │         │ ort sessions: CUDA EP probe →  │
+│  golden tests & re-export)    │         │   CPU fallback; io_binding,    │
+└───────────────────────────────┘         │   persistent session states    │
+                                          │ RNNT greedy loop (transcribe_  │
+                                          │   partial deltas), SentencePiece│
+                                          │   detok (pure-rust piece map + │
+                                          │   byte-fallback), VAD window +  │
+                                          │   endpointer (D-009/D-011)      │
+                                          │ → SAME NDJSON bus protocol      │
+                                          └────────────────────────────────┘
+core (Rust) supervisor: config `worker.backend = "rust" | "python"` (default
+rust once gates pass; python stays as reference/dev tool — no runtime need)
+```
+
+**Parity gates (must all pass before default switch):**
+- G1 feature parity: rustfft/mel frontend vs Python `FeatureExtractor` —
+  max |Δ| < 1e-4 on 3 fixtures;
+- G2 text parity: per-packet partials + finals identical (or WER-0 after
+  normalization) on ru/en/mixed fixtures — reuse `tools/m1_check.py` against
+  the Rust worker unchanged (protocol-identical);
+- G3 timing: streaming cadence ≥ same as torch-GPU today (partials ≥4 Hz) on
+  **CPU only**; GPU-ORT bonus pass when EP available;
+- G4 full regression: M1 21/21, M3 14/14 (engine unchanged), E2E 8/8,
+  stress 4/4 with `worker.backend=rust`.
+Risks: SentencePiece detok in Rust (mitigate: static vocab file dumped from
+.model at export; byte-fallback decode for unknowns); feature-frontend bit-
+match (mitigate: golden vectors); ONNX Runtime CUDA EP needs bundled
+cudnn9/cublas — ship as optional variant (§ M6.2).
+
+### M6.2 — deb package with integrated weights (MIT allows redistribution)
+- **Artifacts:** `bivox_<ver>_amd64.deb` (+ `.tar.zst` appimage-ish portable)
+  published to **GitHub Releases first** (tag `v0.2.0`), with SHA256SUMS;
+  apt repo (Cloudsmith/GH-Pages-apt) later, out of scope.
+- **Layout:** binaries `/usr/bin/bivox-{core,ctl,hotkey,asr-worker}`;
+  ONNX data `/usr/share/bivox/models/` (~0.7 GB: v4-rnnt streaming graphs +
+  vad + tokenizers); systemd user units + autostart; tray icon; udev rule
+  file. Dependencies: `libasound2`, `libpipewire`, `wl-clipboard`,
+  `python3 {python3-gi,python3-pyatspi}` (injector only), `ca-certificates`.
+  **No conda, no torch anywhere in the installed product.**
+- **Variants:** `bivox` = CPU ORT (works everywhere, RTF 0.02);
+  `bivox-cuda` (later, optional) = bundled CUDA EP libs; runtime probe,
+  silent fallback to CPU — matching M6.1 provider logic.
+- **postinst (root by design):** installs modules-load.d uinput line,
+  99-bivox.rules, reloads udev; prints `usermod -aG input <user>` hint
+  (never auto-modifies users); `systemctl --user enable` via user marker or
+  documented manual step.
+- **CI:** GitHub Actions ubuntu-24.04 builder: cargo build --release,
+  ort static-linked, ONNX export step (from HF ai-sage) baked into data
+  artifact, dpkg-buildpackage, integration smoke runner (rust worker on
+  fixtures, xvfb-free headless), release upload. Self-update later
+  (out of scope).
+- **Versioning:** M6 lands as **v0.2.0** ("all-Rust, packaged"); v0.1.0 tag
+  = current M5 state (python worker) so history is installable.
+
+### M6 exit criteria
+1. Fresh Ubuntu 24.04/26.04 VM: `apt install ./bivox_*.deb` → Right-Alt
+   dictation ru⇄en into Text Editor; zero python/conda processes at runtime
+   (injector aside); all suites green against packaged build.
+2. deb size documented & acceptable (<1 GB); install time < 30 s on SSD.
+3. Boot-to-ready (session armed) < 3 s after login (no 9 s model load —
+   ONNX mmap warm-up + tiny VAD first).
+
+## 14. Open questions for M6 (asked 2026-11-30)
+
+1. **Weights in the .deb** (~0.7 GB asset): single fat deb vs split
+   `bivox` + `bivox-models`? (GH Releases handle either; split = lighter
+   updates, more apt complexity.)
+2. **CUDA variant**: build now (bigger CI + cudnn bundling) or ship M6.0
+   CPU-only (RTF 0.02 is already 50× realtime) and add `bivox-cuda` after?
+3. **Target archs**: amd64 only, or arm64 too (ORT prebuilts exist; our
+   3090 box can't test arm64 well)?
+4. GitHub repo: keep private, or publish `bivox` repo now (releases need it)?
 
 ---
 
