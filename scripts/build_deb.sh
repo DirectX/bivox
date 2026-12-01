@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
-VER=${BIVOX_VERSION:-0.2.1}
+VER=${BIVOX_VERSION:-0.2.2}
 OUT=$REPO/dist
 BUILD=$OUT/build
 export PATH=$HOME/.cargo/bin:$PATH
@@ -119,12 +119,25 @@ if [ ! -d /usr/share/bivox/models/onnx/streaming ]; then
   echo "BiVox: models NOT installed — tray icon will be RED until you run:"
   echo "  sudo apt install ./bivox-models_*_all.deb"
 fi
-cat <<'MSG'
+# activate services in the CURRENT user session (postinst runs as root via
+# sudo; SUDO_USER carries the desktop login). Best-effort — autostart enabler
+# covers the case where this fails (no active session, ssh install, etc).
+if [ -n "${SUDO_USER:-}" ]; then
+  UDIR=$(loginctl user-status "$SUDO_USER" 2>/dev/null | awk '/Manager:/{print $2}' | head -1)
+  UDIR=${UDIR:-/run/user/$(id -u "$SUDO_USER")}
+  if sudo -u "$SUDO_USER" XDG_RUNTIME_DIR=$UDIR \
+       systemctl --user enable --now bivox-core bivox-hotkey 2>/dev/null; then
+    echo "BiVox: services enabled+started in $SUDO_USER session ✓"
+  fi
+fi
+cat <<MSG
 
-BiVox installed. One-time setup:
-  sudo usermod -aG input $USER    (then RE-LOGIN; hotkey reads /dev/input)
-Services auto-enable on next login via /etc/xdg/autostart/bivox-setup.desktop
-— no manual systemctl needed. Tray icon: right-click for Model/Input menus.
+BiVox $VER installed.
+  • Hotkey group (once):  sudo usermod -aG input $USER   then RE-LOGIN.
+  • (Re)start / re-activate at any time:
+        systemctl --user restart --now bivox-core bivox-hotkey
+    — safe to run after every install/upgrade; prints nothing on success.
+  • Tray icon: right-click → 🧠 Model / 🎤 Input device menus.
 MSG
 exit 0
 X

@@ -1,17 +1,111 @@
 //! bivox-ctl — talk to the running bivox-core (control socket).
+//! `doctor` = standalone install health check (no core required) — paste its
+//! output when reporting issues from another machine.
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use serde_json::json;
+use std::process::Command;
+
+fn doctor() {
+    println!("== bivox doctor ==");
+    // 1) a11y gsetting (GNOME gates the AT-SPI bridge at app startup)
+    let g = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "toolkit-accessibility"])
+        .output();
+    let gv = g.ok().and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string()).unwrap_or_else(|| "?".into());
+    println!("toolkit-accessibility: {gv}{}", if gv != "true" {
+        "   <- MUST be true; restart bivox-core (it self-heals) and RESTART EDITORS"
+    } else { "" });
+    // 2) apps visible on the a11y bus
+    let probe = Command::new("/usr/bin/python3")
+        .args(["-c", "import pyatspi;d=pyatspi.Registry.getDesktop(0);print(', '.join(sorted({c.name for c in d})))"])
+        .output();
+    match probe {
+        Ok(o) if o.status.success() => {
+            let apps = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            let n = apps.split(", ").count();
+            println!("a11y apps on bus: {n} — {apps}");
+        }
+        Ok(o) => println!("a11y probe FAILED: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("?").trim()),
+        Err(e) => println!("a11y probe: cannot run /usr/bin/python3 ({e}) — python3-pyatspi installed?"),
+    }
+    // 3) processes
+    for pat in ["bivox-core", "bivox-hotkey"] {
+        let out = Command::new("pgrep").args(["-x", pat]).output();
+        let hit = out.ok().map(|o| o.status.success()).unwrap_or(false);
+        println!("process {pat}: {}", if hit { "running" } else { "NOT RUNNING" });
+    }
+    let rust_w = Command::new("pgrep").args(["-x", "bivox-asr-worker"]).output()
+        .ok().map(|o| o.status.success()).unwrap_or(false);
+    let py_w = Command::new("pgrep").args(["-f", "bivox_asr[.]worker"]).output()
+        .ok().map(|o| o.status.success()).unwrap_or(false);
+    println!("worker: {}", match (rust_w, py_w) {
+        (true, _) => "asr-worker (rust) running",
+        (_, true) => "worker (python dev) running",
+        (false, false) => "NO WORKER RUNNING — core cannot transcribe",
+    });
+    let out = Command::new("pgrep").args(["-af", "atspi_inject"]).output();
+    let line = out.ok().and_then(|o| String::from_utf8(o.stdout).ok())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.lines().next().unwrap_or("").chars().take(90).collect::<String>())
+        .unwrap_or_else(|| "NOT RUNNING (spawns on first session)".into());
+    println!("patcher: {line}");
+    // 4) model packs
+    let rd = std::fs::read_dir("/usr/share/bivox/models.d");
+    match rd {
+        Ok(rd) => {
+            let mans: Vec<_> = rd.flatten().filter(|e| e.path().extension().map(|x| x == "toml").unwrap_or(false)).collect();
+            if mans.is_empty() { println!("model packs: NONE — install bivox-models-ru-en"); }
+            for m in mans { println!("model pack: {}", m.path().display()); }
+        }
+        Err(_) => println!("model packs: /usr/share/bivox/models.d absent"),
+    }
+    // 5) core status via socket if alive
+    let path = bivox::runtime_dir("core.sock");
+    if let Ok(mut s) = UnixStream::connect(&path) {
+        writeln!(s, "{}", json!({"op": "status"})).unwrap();
+        if let Some(Ok(line)) = BufReader::new(s).lines().next() {
+            println!("core status: {line}");
+        }
+    } else {
+        println!("core status: unreachable ({} not running)", path.display());
+    }
+    // 6) recent logs
+    let mut runs = bivox::runtime_dir("");
+    if !runs.join("patcher.out").exists() && !runs.join("worker.out").exists() {
+        if let Ok(cwd) = std::env::current_dir() {
+            let alt = cwd.join("runs");
+            if alt.join("worker.out").exists() || alt.join("patcher.out").exists() {
+                runs = alt;
+            }
+        }
+    }
+    for name in ["patcher.out", "worker.out"] {
+        let p = runs.join(name);
+        if p.exists() {
+            let tail = Command::new("tail").args(["-3", &p.to_string_lossy()]).output();
+            let t = tail.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().lines().rev().take(3).collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+            println!("log {name}: {t}");
+        } else {
+            println!("log {name}: absent ({})", p.display());
+        }
+    }
+}
 
 fn main() {
     let mut it = std::env::args().skip(1);
     let op = it.next().unwrap_or_else(|| "status".into());
     let mode = it.next();
+    if op == "doctor" {
+        doctor();
+        return;
+    }
     if !matches!(
         op.as_str(),
-        "start" | "stop" | "cancel" | "toggle" | "status" | "quit" | "config"
+        "start" | "stop" | "cancel" | "toggle" | "status" | "doctor" | "quit" | "config"
     ) {
-        eprintln!("usage: bivox-ctl start|stop|cancel|toggle|status|quit [auto|hold]");
+        eprintln!("usage: bivox-ctl start|stop|cancel|toggle|status|doctor|quit [auto|hold]");
         eprintln!("       bivox-ctl config ctx_ms=160|320|640 head=e2e|raw");
         std::process::exit(2);
     }

@@ -319,6 +319,27 @@ fn active_slug(args: &Args, packs: &[ModelInfo]) -> String {
     packs[0].slug.clone()
 }
 
+/// GNOME gates the AT-SPI bridge behind this gsetting at APP STARTUP; a clean
+/// Ubuntu ships it false → editors expose no a11y tree → injector finds
+/// nothing. Enable it best-effort at core boot (standard Orca approach).
+fn ensure_a11y() -> bool {
+    let get = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "toolkit-accessibility"])
+        .output();
+    let cur = get.ok().and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string()).unwrap_or_default();
+    if cur == "true" {
+        return true;
+    }
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"])
+        .status();
+    // apps launched BEFORE the flip stay invisible to AT-SPI — tell the user
+    // to restart them (or rely on the next login).
+    eprintln!("[core] toolkit-accessibility was '{cur}' → set true; restart open apps for a11y");
+    false
+}
+
 fn models_path(args: &Args) -> std::path::PathBuf {
     if let Some(md) = args.config.get("worker.models_dir") {
         if !md.is_empty() {
@@ -385,6 +406,7 @@ struct Daemon {
     m_quit: MenuItem,
     icon_key: ((u8, u8, u8), String),
     ready: bool,
+    a11y: bool,
     input_items: Vec<(tray_icon::menu::MenuId, String)>,
     model_items: Vec<(MenuItem, String)>, // (item, slug)
     active: String,
@@ -520,6 +542,8 @@ impl Daemon {
             "release_ok": self.release_ok,
             "bus_alive": self.bus.alive.load(Relaxed),
             "worker_restarts": self.sup.restarts,
+            "patcher": if self.patch_sup.child.is_some() { "running" } else { "stopped" },
+            "a11y_bridge": self.a11y,
         });
     }
 
@@ -918,6 +942,7 @@ fn main() -> ExitCode {
         active,
         icon_key: ((0, 0, 0), String::new()),
         ready: pre_ready,
+        a11y: ensure_a11y(),
     };
     d.refresh_tray();
     d.status();
