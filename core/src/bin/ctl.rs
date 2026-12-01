@@ -26,6 +26,10 @@ fn doctor() {
             let apps = String::from_utf8_lossy(&o.stdout).trim().to_string();
             let n = apps.split(", ").count();
             println!("a11y apps on bus: {n} — {apps}");
+            println!("  (injection works in GTK apps: Text Editor, gedit, Terminal*;");
+            println!("   Electron apps — VS Code, Chrome, Telegram — expose unreliable");
+            println!("   a11y text trees: expect no/patchy input there. GNOME Terminal");
+            println!("   intentionally refuses synthetic input — use a text editor to test)");
         }
         Ok(o) => println!("a11y probe FAILED: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("?").trim()),
         Err(e) => println!("a11y probe: cannot run /usr/bin/python3 ({e}) — python3-pyatspi installed?"),
@@ -36,7 +40,9 @@ fn doctor() {
         let hit = out.ok().map(|o| o.status.success()).unwrap_or(false);
         println!("process {pat}: {}", if hit { "running" } else { "NOT RUNNING" });
     }
-    let rust_w = Command::new("pgrep").args(["-x", "bivox-asr-worker"]).output()
+    // NOTE: comm is truncated to 15 chars — "-x bivox-asr-worker" can NEVER
+    // match; use -f on the full cmdline
+    let rust_w = Command::new("pgrep").args(["-f", "[b]ivox-asr-worke"]).output()
         .ok().map(|o| o.status.success()).unwrap_or(false);
     let py_w = Command::new("pgrep").args(["-f", "bivox_asr[.]worker"]).output()
         .ok().map(|o| o.status.success()).unwrap_or(false);
@@ -61,24 +67,37 @@ fn doctor() {
         }
         Err(_) => println!("model packs: /usr/share/bivox/models.d absent"),
     }
-    // 5) core status via socket if alive
+    // 5) core status via socket if alive; v0.2.3+ status carries the
+    // authoritative runs dir (where logs actually land) — trust it first
     let path = bivox::runtime_dir("core.sock");
+    let mut status_runs: Option<std::path::PathBuf> = None;
     if let Ok(mut s) = UnixStream::connect(&path) {
         writeln!(s, "{}", json!({"op": "status"})).unwrap();
         if let Some(Ok(line)) = BufReader::new(s).lines().next() {
             println!("core status: {line}");
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                if let Some(r) = v["state"]["runs"].as_str() {
+                    status_runs = Some(std::path::PathBuf::from(r));
+                }
+            }
         }
     } else {
         println!("core status: unreachable ({} not running)", path.display());
     }
-    // 6) recent logs
+    // 6) recent logs: status runs > runtime dir > dev candidates
+    let mut cands: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(r) = status_runs {
+        cands.push(r);
+    }
+    cands.push(bivox::runtime_dir(""));
+    if let Ok(cwd) = std::env::current_dir() {
+        cands.push(cwd.join("runs"));
+    }
     let mut runs = bivox::runtime_dir("");
-    if !runs.join("patcher.out").exists() && !runs.join("worker.out").exists() {
-        if let Ok(cwd) = std::env::current_dir() {
-            let alt = cwd.join("runs");
-            if alt.join("worker.out").exists() || alt.join("patcher.out").exists() {
-                runs = alt;
-            }
+    for alt in cands {
+        if alt.join("worker.out").exists() || alt.join("patcher.out").exists() {
+            runs = alt;
+            break;
         }
     }
     for name in ["patcher.out", "worker.out"] {

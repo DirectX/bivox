@@ -55,6 +55,7 @@ fn mode_of(m: &Option<String>) -> Mode {
 
 struct Args {
     spawn: bool,
+    config_path: String,
     python: String,
     repo: String,
     worker_extra: Vec<String>,
@@ -116,6 +117,7 @@ fn parse_args() -> Args {
             .unwrap_or_else(|_| "/home/denis/projects/ai/bivox".into()),
         worker_extra: vec![],
         release_delay_ms: 0,
+        config_path: "/nonexistent".into(),
         config: Config::load("/nonexistent"),
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -139,6 +141,7 @@ fn parse_args() -> Args {
             }
             "--config" => {
                 if let Some(v) = take(&mut i) {
+                    a.config_path = v.clone();
                     a.config = Config::load(&v)
                 }
             }
@@ -416,7 +419,8 @@ impl Daemon {
     /// writable log/commits dir: repo/runs in dev, $XDG_RUNTIME_DIR/bivox when
     /// installed under /usr (read-only repo)
     fn runs_dir(&self) -> std::path::PathBuf {
-        if self.args.repo.starts_with("/usr") {
+        // installed mode: packaged unit passes /usr/share/bivox/config.toml
+        if self.args.config_path.starts_with("/usr") || self.args.repo.starts_with("/usr") {
             runtime_dir("")
         } else {
             std::path::PathBuf::from(format!("{}/runs", self.args.repo))
@@ -543,7 +547,8 @@ impl Daemon {
             "bus_alive": self.bus.alive.load(Relaxed),
             "worker_restarts": self.sup.restarts,
             "patcher": if self.patch_sup.child.is_some() { "running" } else { "stopped" },
-            "a11y_bridge": self.a11y,
+            "a11y_bridge": if self.a11y { "healthy" } else { "healed-at-boot" },
+            "runs": self.runs_dir().to_string_lossy().to_string(),
         });
     }
 
@@ -844,7 +849,7 @@ fn main() -> ExitCode {
 
     let mut sup = Supervisor::new();
     let started_at = if args.spawn {
-        let runs0 = if args.repo.starts_with("/usr") {
+        let runs0 = if args.config_path.starts_with("/usr") || args.repo.starts_with("/usr") {
             runtime_dir("")
         } else {
             std::path::PathBuf::from(format!("{}/runs", args.repo))

@@ -78,7 +78,7 @@ Package: bivox
 Version: $VER
 Architecture: amd64
 Maintainer: denis <denis@ryzen>
-Depends: libpipewire-0.3-0t64, wl-clipboard, python3, python3-gi, python3-pyatspi, libasound2t64
+Depends: libpipewire-0.3-0t64, pipewire-bin, wl-clipboard, python3, python3-gi, python3-pyatspi, libasound2t64
 Recommends: bivox-models (>= 0.2.0)
 Priority: optional
 Section: utils
@@ -138,6 +138,16 @@ BiVox $VER installed.
         systemctl --user restart --now bivox-core bivox-hotkey
     — safe to run after every install/upgrade; prints nothing on success.
   • Tray icon: right-click → 🧠 Model / 🎤 Input device menus.
+  • Test dictation in a GTK editor first (GNOME Text Editor / gedit):
+        sudo apt install gnome-text-editor
+    Electron apps (VS Code, Chrome, Telegram) expose unreliable a11y text
+    trees — injection there is best-effort; GNOME Terminal refuses
+    synthetic input by design. Diagnose:  bivox-ctl doctor
+  • Test dictation in a GTK editor first (GNOME Text Editor / gedit):
+        sudo apt install gnome-text-editor
+    Electron apps (VS Code, Chrome, Telegram) expose unreliable a11y text
+    trees — injection there is best-effort; GNOME Terminal refuses
+    synthetic input by design. Diagnose:  bivox-ctl doctor
 MSG
 exit 0
 X
