@@ -473,7 +473,7 @@ impl Daemon {
         // fresh focus resolution each session
         self.patch_sup.kill();
         let py = self.args.config.str_or("core.patcher_python", "/usr/bin/python3");
-        let wait = if mode == "auto" { "2" } else { "6" };
+        let wait = if mode == "auto" { "3" } else { "6" };
         let script = self.args.config.str_or("core.patcher_script", "");
         let script = if !script.is_empty() {
             script

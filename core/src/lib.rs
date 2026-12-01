@@ -187,6 +187,14 @@ pub struct Supervisor {
     pub failed: bool,
 }
 
+fn run_stamp() -> String {
+    match std::process::Command::new("date").arg("+%F %T").output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        _ => format!("t{}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
+    }
+}
+
 impl Supervisor {
     pub fn new() -> Self {
         Self { child: None, restarts: 0, failed: false }
@@ -194,11 +202,15 @@ impl Supervisor {
 
     pub fn start(&mut self, python: &str, repo: &str, extra: &[String], runs: &std::path::Path) {
         std::fs::create_dir_all(runs).ok();
-        let out = std::fs::OpenOptions::new()
+        let mut out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(runs.join("worker.out"))
             .expect("open runs/worker.out");
+        {
+            use std::io::Write;
+            let _ = writeln!(out, "\n=== [{}] spawn python worker ===", run_stamp());
+        }
         let err = out.try_clone().unwrap();
         match Command::new(python)
             .current_dir(repo)
@@ -220,11 +232,15 @@ impl Supervisor {
     /// Spawn an arbitrary supervised command (patcher etc.) -> runs/<logname>.out
     pub fn start_cmd(&mut self, cmd: &str, args: &[String], runs: &std::path::Path, logname: &str) {
         std::fs::create_dir_all(runs).ok();
-        let out = std::fs::OpenOptions::new()
+        let mut out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(runs.join(format!("{logname}.out")))
             .expect("open runs log");
+        {
+            use std::io::Write;
+            let _ = writeln!(out, "\n=== [{}] spawn {cmd} ===", run_stamp());
+        }
         let err = out.try_clone().unwrap();
         match Command::new(cmd).args(args).stdout(Stdio::from(out)).stderr(Stdio::from(err)).spawn()
         {

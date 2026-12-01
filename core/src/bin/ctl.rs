@@ -34,9 +34,13 @@ fn doctor() {
         Err(e) => println!("a11y probe: cannot run /usr/bin/python3 ({e}) — python3-pyatspi installed?"),
     }
     // 3) processes
+    let mut core_down = false;
     for pat in ["bivox-core", "bivox-hotkey"] {
         let out = Command::new("pgrep").args(["-x", pat]).output();
         let hit = out.ok().map(|o| o.status.success()).unwrap_or(false);
+        if pat == "bivox-core" {
+            core_down = !hit;
+        }
         println!("process {pat}: {}", if hit { "running" } else { "NOT RUNNING" });
     }
     // NOTE: comm is truncated to 15 chars — "-x bivox-asr-worker" can NEVER
@@ -101,13 +105,50 @@ fn doctor() {
     }
     for name in ["patcher.out", "worker.out"] {
         let p = runs.join(name);
-        if p.exists() {
-            let tail = Command::new("tail").args(["-3", &p.to_string_lossy()]).output();
-            let t = tail.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().lines().rev().take(3).collect::<Vec<_>>().join(" | ")).unwrap_or_default();
-            println!("log {name}: {t}");
-        } else {
-            println!("log {name}: absent ({})", p.display());
+        match std::fs::read_to_string(&p) {
+            Ok(all) => {
+                // only the LAST supervised run — v0.2.5 writes
+                // "=== [<stamp>] spawn … ===" separators; older files may
+                // lack them, so fall back to whole content
+                let last = match all.rfind("\n=== ") {
+                    Some(i) => &all[i + 1..],
+                    None => all.as_str(),
+                };
+                let lines: Vec<&str> = last.lines().filter(|l| !l.trim().is_empty()).collect();
+                let shown = lines.iter().rev().take(3).rev()
+                    .map(|s| s.trim())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                println!("log {name}: {shown}");
+            }
+            Err(_) => println!("log {name}: absent ({})", p.display()),
         }
+    }
+    // 7) timestamped systemd truth (journal) — immune to stale append logs
+    for u in ["bivox-core", "bivox-hotkey"] {
+        let out = Command::new("journalctl")
+            .args(["--user", "-u", u, "--no-pager", "-n", "2", "-q"])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if t.is_empty() {
+                    println!("journal {u}: (no entries)");
+                } else {
+                    for line in t.lines().take(2) {
+                        println!("journal {u}: {}", line.trim());
+                    }
+                }
+            }
+            _ => println!("journal {u}: unreadable"),
+        }
+    }
+    // 8) actionable fix when nothing is running
+    if core_down {
+        println!("\n\u{26a0} bivox-core is NOT running. Activate services in your session:");
+        println!("    systemctl --user enable --now bivox-core bivox-hotkey");
+        println!("  (if 'permission denied' / not-user-session: log out & in once,");
+        println!("   or run from YOUR desktop terminal, not a root shell)");
     }
 }
 

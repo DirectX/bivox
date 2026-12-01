@@ -122,18 +122,28 @@ fi
 # activate services in the CURRENT user session (postinst runs as root via
 # sudo; SUDO_USER carries the desktop login). Best-effort — autostart enabler
 # covers the case where this fails (no active session, ssh install, etc).
-if [ -n "${SUDO_USER:-}" ]; then
-  UDIR=$(loginctl user-status "$SUDO_USER" 2>/dev/null | awk '/Manager:/{print $2}' | head -1)
-  UDIR=${UDIR:-/run/user/$(id -u "$SUDO_USER")}
-  if sudo -u "$SUDO_USER" XDG_RUNTIME_DIR=$UDIR \
+# desktop user: SUDO_USER when via sudo; otherwise the owner of the single
+# active /run/user/<uid> (covers "apt install" from a ROOT shell)
+TARGET="${SUDO_USER:-}"
+if [ -z "$TARGET" ]; then
+  UID_N=$(ls -1 /run/user 2>/dev/null | grep -E '^[0-9]+$' | sort -n | head -1)
+  [ -n "$UID_N" ] && TARGET=$(getent passwd "$UID_N" | cut -d: -f1)
+fi
+if [ -n "$TARGET" ]; then
+  UDIR=$(loginctl user-status "$TARGET" 2>/dev/null | awk '/Manager:/{print $2}' | head -1)
+  UDIR=${UDIR:-/run/user/$(id -u "$TARGET")}
+  if sudo -u "$TARGET" XDG_RUNTIME_DIR=$UDIR \
        systemctl --user enable --now bivox-core bivox-hotkey 2>/dev/null; then
-    echo "BiVox: services enabled+started in $SUDO_USER session ✓"
+    echo "BiVox: services enabled+started in $TARGET session ✓"
+  else
+    echo "BiVox: could NOT auto-start services in $TARGET session — run in your desktop terminal:"
+    echo "    systemctl --user enable --now bivox-core bivox-hotkey"
   fi
 fi
 cat <<MSG
 
 BiVox $VER installed.
-  • Hotkey group (once):  sudo usermod -aG input ${SUDO_USER:-$USER}   then RE-LOGIN.
+  • Hotkey group (once):  sudo usermod -aG input ${SUDO_USER:-$USER}   # (your desktop user)   then RE-LOGIN.
   • (Re)start / re-activate at any time:
         systemctl --user restart --now bivox-core bivox-hotkey
     — safe to run after every install/upgrade; prints nothing on success.
