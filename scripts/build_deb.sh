@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
-VER=${BIVOX_VERSION:-0.2.0}
+VER=${BIVOX_VERSION:-0.2.1}
 OUT=$REPO/dist
 BUILD=$OUT/build
 export PATH=$HOME/.cargo/bin:$PATH
@@ -25,6 +25,7 @@ install -m755 core/target/release/bivox-ctl        $C/usr/bin/
 install -m755 core/target/release/bivox-hotkey     $C/usr/bin/
 install -m755 asr-rs/target/release/asr-worker     $C/usr/bin/bivox-asr-worker
 install -m644 LICENSE $C/usr/share/doc/bivox/copyright 2>/dev/null || echo "MIT" > $C/usr/share/doc/bivox/copyright
+install -m644 tools/atspi_inject.py $C/usr/share/bivox/atspi_inject.py
 
 cat > $C/usr/share/bivox/config.toml <<'X'
 # BiVox system config (edit and restart: systemctl --user restart bivox-core)
@@ -35,11 +36,12 @@ release_delay_ms = 1500
 endpoint_ms = 600
 autostart_patcher = "auto"   # "" off | "auto" focused app | "<app name>"
 patcher_python = "/usr/bin/python3"
+patcher_script = "/usr/share/bivox/atspi_inject.py"
 worker_backend = "rust"      # "rust" (ort CPU) | "python" (dev)
 worker_binary = "/usr/bin/bivox-asr-worker"
 
 [worker]
-models_dir = "/usr/share/bivox/models"
+models_dir = ""        # empty = pick from /usr/share/bivox/models.d manifests
 ctx_ms = 320
 vad_thresh = 0.5
 vad_thresh_lo = 0.35
@@ -60,6 +62,16 @@ KERNEL=="uinput", GROUP="input", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", TAG+="uaccess"
 X
 echo uinput > $C/usr/lib/modules-load.d/bivox.conf
+mkdir -p $C/etc/xdg/autostart
+cat > $C/etc/xdg/autostart/bivox-setup.desktop <<'X'
+[Desktop Entry]
+Type=Application
+Name=BiVox service setup
+Comment=Enable BiVox user services once
+Exec=sh -c "systemctl --user enable --now bivox-core bivox-hotkey 2>/dev/null; exit 0"
+X-TerminalArg=false
+NoDisplay=true
+X
 
 cat > $C/DEBIAN/control <<X
 Package: bivox
@@ -67,7 +79,7 @@ Version: $VER
 Architecture: amd64
 Maintainer: denis <denis@ryzen>
 Depends: libpipewire-0.3-0t64, wl-clipboard, python3, python3-gi, python3-pyatspi, libasound2t64
-Recommends: bivox-models
+Recommends: bivox-models (>= 0.2.0)
 Priority: optional
 Section: utils
 Description: BiVox — ru/en live voice dictation into the focused app
@@ -80,19 +92,43 @@ cat > $C/DEBIAN/postinst <<'X'
 #!/bin/bash
 set -e
 systemctl daemon-reload || true
-# udev rules picked up on next trigger; uinput module loaded via modules-load.d
 if [ -e /proc/sys/kernel/modprobe ] && ! lsmod | grep -q '^uinput'; then
   modprobe uinput || true
 fi
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger 2>/dev/null || true
-echo "BiVox installed. Add yourself to the 'input' group if not yet:"
-echo "  sudo usermod -aG input \$USER   (then re-login)"
-echo "Enable per-user services after login:"
-echo "  systemctl --user enable --now bivox-core bivox-hotkey"
-echo "  (units: /usr/lib/systemd/user/*.service)"
+
+# dependency health check (dpkg -i does NOT resolve Depends — warn loudly)
+MISS=""
+for dep in wl-clipboard python3-pyatspi python3-gi; do
+  case "$dep" in
+    wl-clipboard) command -v wl-copy >/dev/null || MISS="$MISS $dep";;
+    python3-pyatspi) /usr/bin/python3 -c "import pyatspi" 2>/dev/null || MISS="$MISS $dep";;
+    python3-gi) /usr/bin/python3 -c "import gi" 2>/dev/null || MISS="$MISS $dep";;
+  esac
+done
+if [ -n "$MISS" ]; then
+  echo "BiVox: installing missing runtime deps:$MISS ..."
+  if apt-get install -y --no-install-recommends $MISS 2>/dev/null; then
+    echo "BiVox: deps installed ✓"
+  else
+    echo "BiVox: AUTO-INSTALL FAILED — run manually:  sudo apt install$MISS"
+  fi
+fi
+if [ ! -d /usr/share/bivox/models/onnx/streaming ]; then
+  echo "BiVox: models NOT installed — tray icon will be RED until you run:"
+  echo "  sudo apt install ./bivox-models_*_all.deb"
+fi
+cat <<'MSG'
+
+BiVox installed. One-time setup:
+  sudo usermod -aG input $USER    (then RE-LOGIN; hotkey reads /dev/input)
+Services auto-enable on next login via /etc/xdg/autostart/bivox-setup.desktop
+— no manual systemctl needed. Tray icon: right-click for Model/Input menus.
+MSG
 exit 0
 X
+
 cat > $C/DEBIAN/prerm <<'X'
 #!/bin/bash
 systemctl --user disable bivox-core bivox-hotkey 2>/dev/null || true
@@ -102,13 +138,15 @@ pkill -x bivox-asr-worker 2>/dev/null || true
 pkill -x bivox-hotkey 2>/dev/null || true
 exit 0
 X
+
 chmod 755 $C/DEBIAN/postinst $C/DEBIAN/prerm
 
 echo "== models package =="
-M=$BUILD/models
+M=$BUILD/models-ru-en
 mkdir -p $M/DEBIAN
-mkdir -p $M/usr/share/bivox/models/onnx/{streaming,vad,golden}
-SD=$M/usr/share/bivox/models/onnx/streaming
+mkdir -p $M/usr/share/bivox/models-ru-en/onnx/{streaming,vad,golden}
+mkdir -p $M/usr/share/bivox/models.d
+SD=$M/usr/share/bivox/models-ru-en/onnx/streaming
 # Rust worker needs ONLY these (full-context 'whole'/'advance' graphs excluded)
 for f in v4_rnnt_dynamic_stream_step.onnx v4_rnnt_dynamic_stream_frontend.onnx \
          v4_rnnt_dynamic_e2e_decoder.onnx v4_rnnt_dynamic_e2e_joint.onnx \
@@ -117,32 +155,42 @@ for f in v4_rnnt_dynamic_stream_step.onnx v4_rnnt_dynamic_stream_frontend.onnx \
          v4_rnnt_dynamic.streaming.json streaming.json v4_rnnt_dynamic.yaml; do
   cp models/onnx/streaming/$f $SD/
 done
-cp models/onnx/vad/vad.onnx models/onnx/vad/vad.yaml $M/usr/share/bivox/models/onnx/vad/
+cp models/onnx/vad/vad.onnx models/onnx/vad/vad.yaml $M/usr/share/bivox/models-ru-en/onnx/vad/
 for f in mel_filters.f32 window_hann320.f32 tokenizer_e2e.json tokenizer_raw.json; do
-  cp models/onnx/golden/$f $M/usr/share/bivox/models/onnx/golden/
+  cp models/onnx/golden/$f $M/usr/share/bivox/models-ru-en/onnx/golden/
 done
+cat > $M/usr/share/bivox/models.d/ru-en.toml <<'X'
+# BiVox model manifest — discovered by bivox-core tray "Model" submenu.
+# One file per installed bivox-models-* package; core needs no dpkg.
+slug = "ru-en"
+name = "GigaAM-v4 RU/EN"
+pkg = "bivox-models-ru-en"
+dir = "/usr/share/bivox/models-ru-en"
+languages = "ru,en"
+streaming = true
+X
+
 cat > $M/DEBIAN/control <<X
-Package: bivox-models
+Package: bivox-models-ru-en
 Version: $VER
 Architecture: all
 Maintainer: denis <denis@ryzen>
 Depends: bivox (= $VER)
+Provides: bivox-models
 Priority: optional
 Section: utils
-Description: BiVox ONNX model data (GigaAM-v4 RNN-T streaming + VAD)
- Streaming ASR graphs, tokenizer tables, VAD graph and golden frontend
- tables required by /usr/bin/bivox-asr-worker. Weights redistributed
- under MIT license (GigaAM, salute-developers).
+Description: BiVox model pack ru-en — GigaAM-v4 RNN-T streaming ONNX + VAD
+ Streaming ASR graphs (238M, MIT), tokenizer tables, VAD graph and golden
+ frontend tables required by /usr/bin/bivox-asr-worker. Installs a model
+ manifest so the tray "Model" menu lists it automatically. Multiple packs
+ (monolingual, other pairs) can coexist under /usr/share/bivox/models.d/.
 X
 
 echo "== build debs =="
 dpkg-deb --build --root-owner-group $C $OUT/bivox_${VER}_amd64.deb
-dpkg-deb --build --root-owner-group $M $OUT/bivox-models_${VER}_all.deb
-(cd $OUT && sha256sum bivox_*.deb bivox-models_*.deb > SHA256SUMS)
-echo "== portable tarball =="
-tar -C $BUILD -c --zstd -f $OUT/bivox-${VER}-portable.tar.zst code models
-(cd $OUT && sha256sum bivox-*.tar.zst >> SHA256SUMS)
+dpkg-deb --build --root-owner-group $M $OUT/bivox-models-ru-en_${VER}_all.deb
+(cd $OUT && rm -f SHA256SUMS && sha256sum bivox_*.deb bivox-models-*_*.deb > SHA256SUMS)
 ls -la $OUT
 echo "== contents =="
 dpkg-deb -c $OUT/bivox_${VER}_amd64.deb | awk '{print $6}' | head -20
-dpkg-deb -c $OUT/bivox-models_${VER}_all.deb | awk '{print $6, $1}' | head -16
+dpkg-deb -c $OUT/bivox-models-ru-en_${VER}_all.deb | awk '{print $6, $1}' | head -16

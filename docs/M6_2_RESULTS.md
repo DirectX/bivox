@@ -49,3 +49,15 @@ multipass/qemu VM if you want it fully automated (out of current scope).
 ## Tag
 `v0.2.0` — all-Rust runtime + packages. Suites at tag: M1 21/21 · M2 9/9 ·
 M3 14/14 · hotkey 9/9 · E2E 8/8 · stress 4/4(py)/3/3(rust) · G2 3/3.
+
+
+## v0.2.1 addendum (field report, 2026-12-01)
+- Injector missing from deb → text input dead on installs — FIXED (ships now).
+- postinst auto-installs missing deps (dpkg -i path) — FIXED.
+- XDG autostart self-enabler replaces manual systemctl — ADDED.
+- Tray palette D-019 (blue standby / green active / yellow release-OK /
+  red error incl. models-missing tooltip) + D-020 manifest-driven Model
+  submenu (packs self-describe via /usr/share/bivox/models.d/*.toml) +
+  🎤 Input device submenu — ADDED.
+- D-021: portable tarball dropped (system utility, deb-only install path).
+- Models package renamed bivox-models-ru-en (Provides: bivox-models).

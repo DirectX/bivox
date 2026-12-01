@@ -90,7 +90,11 @@ def main():
                   "Quilter" in union, "G: ru+en text committed across session",
                   repr(union[:70]))
         st = wait_state("idle", 8)
-        check(st.get("state", {}).get("state") in ("idle", "listening", "speaking"),
+        # wire labels: idle/listening/transcribing/committed — accept any
+        # post-session cycle state (looped fixture re-arms instantly; catching
+        # bare "idle" was a timing lottery)
+        check(st.get("state", {}).get("state") in
+              ("idle", "listening", "transcribing", "committed", "speaking"),
               "G: FSM cycling (state=%s)" % st.get("state", {}).get("state"))
         check(st.get("state", {}).get("bus_alive") is True, "G: bus alive")
 

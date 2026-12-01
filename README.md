@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M6 complete 2026-11-30 — v0.2.0: all-Rust ONNX runtime (ort CPU) + split deb packages (bivox 7.9 MB + bivox-models 499 MB) + portable tarball, GitHub-Release-ready (docs/M6_2_RESULTS.md). Remaining: fresh-VM install smoke, public repo push.** This README
+Status: **v0.2.1 published (github.com/DirectX/bivox) — all-Rust ONNX runtime, split deps `bivox` + `bivox-models-ru-en`, manifest-driven Model/Input tray menus, packaged injector fix, postinst dep repair (docs/RELEASE_v0.2.1.md). Portable tarball dropped (D-021).** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 

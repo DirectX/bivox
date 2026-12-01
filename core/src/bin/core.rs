@@ -3,13 +3,14 @@
 //! stashed in docs/OSD_DESIGN_NOTES.md (Wayland forbids topmost/positioned
 //! client windows on GNOME; the real bubble comes via shell extension in M5).
 
-use std::process::ExitCode;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use bivox::{runtime_dir, spawn_bus, spawn_ctrl, BusHandle, CtrlReq, InMsg, Supervisor, WMsg};
@@ -223,15 +224,138 @@ fn make_icon(color: (u8, u8, u8)) -> Icon {
 /// gray idle · blue armed · red transcribing · yellow release-OK (auto mode,
 /// after `release_delay_ms` of speech — key may be released, like Telegram
 /// voice-lock) · green committed · dark-red worker down.
-fn icon_color(st: St, release_ok: bool) -> (u8, u8, u8) {
+/// D-019 palette: blue = standby (model loaded), green = listening/speaking,
+/// yellow = release-OK (auto mode), red = error (worker down OR models missing),
+/// committed = brief blue.
+fn icon_color(st: St, release_ok: bool, ready: bool) -> (u8, u8, u8) {
     match st {
         St::WorkerDown => (195, 55, 55),
-        St::Idle => (118, 123, 133),
-        St::Listening => (76, 158, 250),
-        St::Speaking if release_ok => (244, 198, 62),
-        St::Speaking => (233, 68, 68),
-        St::Ended => (86, 208, 108),
+        St::Idle if !ready => (195, 55, 55),
+        St::Idle | St::Ended => (76, 158, 250),
+        St::Listening | St::Speaking if release_ok => (244, 198, 62),
+        St::Listening | St::Speaking => (60, 200, 120),
     }
+}
+
+#[derive(Clone)]
+struct ModelInfo {
+    slug: String,
+    name: String,
+    dir: String,
+}
+
+fn manifest_dir() -> PathBuf {
+    std::env::var("BIVOX_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/usr/share/bivox/models.d"))
+}
+
+/// installed model packs: manifests dropped by bivox-models-* debs (no dpkg
+/// queries — the manifest IS the contract); dev fallback = <repo>/models
+fn scan_models(args: &Args) -> Vec<ModelInfo> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(manifest_dir()) {
+        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            if f.extension().map(|x| x == "toml").unwrap_or(false) {
+                if let Ok(text) = std::fs::read_to_string(&f) {
+                    let mut mi = ModelInfo {
+                        slug: String::new(),
+                        name: String::new(),
+                        dir: String::new(),
+                    };
+                    for line in text.lines() {
+                        if let Some((k, v)) = line.split_once('=') {
+                            let k = k.trim();
+                            let v = v.trim().trim_matches('"').to_string();
+                            match k {
+                                "slug" => mi.slug = v,
+                                "name" => mi.name = v,
+                                "dir" => mi.dir = v,
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !mi.slug.is_empty() && !mi.dir.is_empty() {
+                        if mi.name.is_empty() {
+                            mi.name = mi.slug.clone();
+                        }
+                        out.push(mi);
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(ModelInfo {
+            slug: "dev".into(),
+            name: "GigaAM-v4 RU/EN (dev repo)".into(),
+            dir: format!("{}/models", args.repo),
+        });
+    }
+    out
+}
+
+fn state_dir() -> PathBuf {
+    let base = std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| {
+        format!("{}/.local/state", std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+    });
+    PathBuf::from(base).join("bivox")
+}
+
+fn active_slug(args: &Args, packs: &[ModelInfo]) -> String {
+    if let Ok(v) = std::fs::read_to_string(state_dir().join("active_model")) {
+        let v = v.trim().to_string();
+        if packs.iter().any(|m| m.slug == v) {
+            return v;
+        }
+    }
+    if let Some(md) = args.config.get("worker.models_dir") {
+        if !md.is_empty() {
+            return "config".into();
+        }
+    }
+    packs[0].slug.clone()
+}
+
+fn models_path(args: &Args) -> std::path::PathBuf {
+    if let Some(md) = args.config.get("worker.models_dir") {
+        if !md.is_empty() {
+            return PathBuf::from(md);
+        }
+    }
+    let packs = scan_models(args);
+    let act = active_slug(args, &packs);
+    match packs.iter().find(|m| m.slug == act) {
+        Some(m) => PathBuf::from(&m.dir),
+        None => PathBuf::from(format!("{}/models", args.repo)),
+    }
+}
+
+fn models_ready(args: &Args) -> bool {
+    models_path(args).join("onnx/streaming").exists()
+}
+
+/// pactl source list: (name, is_default), capped at 10
+fn list_sources() -> Vec<(String, bool)> {
+    let def = Command::new("pactl").args(["get-default-source"])
+        .output().ok().and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string()).unwrap_or_default();
+    let out = match Command::new("pactl").args(["list", "short", "sources"]).output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(_) => return Vec::new(),
+    };
+    out.lines().take(10).filter_map(|l| {
+        let mut it = l.split('\t');
+        let _idx = it.next()?;
+        let name = it.next()?;
+        Some((name.to_string(), name == def))
+    }).collect()
+}
+
+fn set_default_source(name: &str) {
+    let _ = Command::new("pactl").args(["set-default-source", name]).status();
 }
 
 // ------------------------------------------------------------------ daemon
@@ -260,6 +384,10 @@ struct Daemon {
     m_cancel: MenuItem,
     m_quit: MenuItem,
     icon_key: ((u8, u8, u8), String),
+    ready: bool,
+    input_items: Vec<(tray_icon::menu::MenuId, String)>,
+    model_items: Vec<(MenuItem, String)>, // (item, slug)
+    active: String,
 }
 
 impl Daemon {
@@ -309,8 +437,16 @@ impl Daemon {
         self.patch_sup.kill();
         let py = self.args.config.str_or("core.patcher_python", "/usr/bin/python3");
         let wait = if mode == "auto" { "2" } else { "6" };
+        let script = self.args.config.str_or("core.patcher_script", "");
+        let script = if !script.is_empty() {
+            script
+        } else if std::path::Path::new("/usr/share/bivox/atspi_inject.py").exists() {
+            "/usr/share/bivox/atspi_inject.py".to_string()
+        } else {
+            format!("{}/tools/atspi_inject.py", self.args.repo)
+        };
         let args: Vec<String> = vec![
-            format!("{}/tools/atspi_inject.py", self.args.repo),
+            script,
             "--app".into(),
             mode.clone(),
             "--wait-sec".into(),
@@ -356,10 +492,16 @@ impl Daemon {
     }
 
     fn refresh_tray(&mut self) {
-        let color = icon_color(self.st, self.release_ok);
-        let tip = match (self.st, self.release_ok) {
-            (St::Speaking, true) => "BiVox — recording · you can release now".into(),
-            (s, _) => format!("BiVox — {}", s.label()),
+        let color = icon_color(self.st, self.release_ok, self.ready);
+        let tip = if !self.ready && matches!(self.st, St::Idle | St::WorkerDown) {
+            "BiVox — ⛔ models missing: sudo apt install bivox-models-ru-en".to_string()
+        } else {
+            match (self.st, self.release_ok) {
+                (St::Speaking, true) => "BiVox — recording · you can release now".into(),
+                (St::Idle, _) => "BiVox — standby (model loaded)".into(),
+                (St::Ended, _) => "BiVox — committed ✓".into(),
+                (s, _) => format!("BiVox — {}", s.label()),
+            }
         };
         if (color, tip.clone()) != self.icon_key {
             let _ = self.tray.set_icon(Some(make_icon(color)));
@@ -523,6 +665,37 @@ impl Daemon {
                 self.toggle(Mode::Hold);
             } else if me.id() == self.m_cancel.id() {
                 self.send_session("cancel");
+            } else if self.model_items.iter().any(|(it, _)| it.id() == me.id()) {
+                let hit = self.model_items.iter().find(|(it, _)| it.id() == me.id())
+                    .map(|(_, sl)| sl.clone());
+                if let Some(slug) = hit {
+                    if slug != self.active {
+                        self.note(&format!("active model -> {slug}; restarting worker"));
+                        let _ = std::fs::create_dir_all(state_dir());
+                        let _ = std::fs::write(state_dir().join("active_model"), &slug);
+                        self.active = slug.clone();
+                        // relabel ✓ marks in place (Arc-backed items)
+                        for (item, sl) in &self.model_items {
+                            let name = scan_models(&self.args).into_iter()
+                                .find(|m| m.slug == *sl).map(|m| m.name).unwrap_or_default();
+                            let mark = if sl == &slug { "✓ " } else { "  " };
+                            let _ = item.set_text(format!("{mark}{name}"));
+                        }
+                        self.ready = models_ready(&self.args);
+                        self.sup.kill();
+                        self.st = St::WorkerDown;
+                        self.restart_pending = Some(Instant::now() + Duration::from_millis(600));
+                    }
+                }
+            } else if self.input_items.iter().any(|(id, _)| id == me.id()) {
+                if let Some((_, name)) = self.input_items.iter().find(|(id, _)| id == me.id()) {
+                    let name = name.clone();
+                    self.note(&format!("input device -> {name}; restarting worker"));
+                    set_default_source(&name);
+                    self.sup.kill();
+                    self.st = St::WorkerDown;
+                    self.restart_pending = Some(Instant::now() + Duration::from_millis(600));
+                }
             } else if me.id() == self.m_quit.id() {
                 self.note("quit via tray");
                 return true;
@@ -535,11 +708,10 @@ impl Daemon {
         let runs = self.runs_dir();
         let backend = self.args.config.str_or("core.worker_backend", "python");
         let mut extra = self.args.worker_extra.clone();
-        if let Some(md) = self.args.config.get("worker.models_dir") {
-            if !md.is_empty() {
-                extra.push("--models".into());
-                extra.push(md.clone());
-            }
+        let mp = models_path(&self.args);
+        if mp != PathBuf::from(format!("{}/models", self.args.repo)) || self.args.config.get("worker.models_dir").is_some() {
+            extra.push("--models".into());
+            extra.push(mp.to_string_lossy().to_string());
         }
         if backend == "rust" {
             let bin = self.args.config.str_or(
@@ -678,14 +850,46 @@ fn main() -> ExitCode {
     menu.append(&m_hold).unwrap();
     menu.append(&m_cancel).unwrap();
     menu.append(&PredefinedMenuItem::separator()).unwrap();
+    // Model submenu (D-020): packs discovered from /usr/share/bivox/models.d
+    let packs = scan_models(&args);
+    let active = active_slug(&args, &packs);
+    let mut model_items: Vec<(MenuItem, String)> = Vec::new();
+    let model_sub = Submenu::new("🧠 Model", true);
+    if packs.len() == 1 && packs[0].slug == "dev" {
+        model_sub.append(&MenuItem::new("dev repo (no packs installed)", false, None)).unwrap();
+    }
+    for mi in &packs {
+        let mark = if mi.slug == active { "✓ " } else { "  " };
+        let item = MenuItem::new(format!("{mark}{}", mi.name), true, None);
+        model_items.push((item.clone(), mi.slug.clone()));
+        model_sub.append(&item).unwrap();
+    }
+    menu.append(&model_sub).unwrap();
+    // Input submenu: pactl sources, ✓ = default; click switches + restarts worker
+    let input_sub = Submenu::new("🎤 Input device", true);
+    let mut input_items: Vec<(tray_icon::menu::MenuId, String)> = Vec::new();
+    let srcs = list_sources();
+    if srcs.is_empty() {
+        input_sub.append(&MenuItem::new("(no sources — pactl unavailable)", false, None)).unwrap();
+    } else {
+        for (name, is_def) in srcs {
+            let label = format!("{}{}", if is_def { "✓ " } else { "  " }, name);
+            let mi = MenuItem::new(label, true, None);
+            input_items.push((mi.id().clone(), name));
+            input_sub.append(&mi).unwrap();
+        }
+    }
+    menu.append(&input_sub).unwrap();
+    menu.append(&PredefinedMenuItem::separator()).unwrap();
     menu.append(&m_quit).unwrap();
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("BiVox — idle")
-        .with_icon(make_icon(icon_color(St::WorkerDown, false)))
+        .with_icon(make_icon(icon_color(St::WorkerDown, false, true)))
         .build()
         .expect("tray icon (SNI) — is the appindicator extension enabled?");
 
+    let pre_ready = models_ready(&args);
     let mut d = Daemon {
         st: St::WorkerDown,
         mode: Mode::Auto,
@@ -709,7 +913,11 @@ fn main() -> ExitCode {
         m_hold,
         m_cancel,
         m_quit,
+        input_items,
+        model_items,
+        active,
         icon_key: ((0, 0, 0), String::new()),
+        ready: pre_ready,
     };
     d.refresh_tray();
     d.status();
