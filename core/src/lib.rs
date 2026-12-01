@@ -15,6 +15,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub fn runtime_dir(sub: &str) -> PathBuf {
+    // test/multi-instance isolation: BIVOX_RUNTIME overrides the whole dir
+    if let Ok(v) = std::env::var("BIVOX_RUNTIME") {
+        return PathBuf::from(v).join(sub);
+    }
     let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(base).join("bivox").join(sub)
 }
@@ -188,11 +192,12 @@ impl Supervisor {
         Self { child: None, restarts: 0, failed: false }
     }
 
-    pub fn start(&mut self, python: &str, repo: &str, extra: &[String]) {
+    pub fn start(&mut self, python: &str, repo: &str, extra: &[String], runs: &std::path::Path) {
+        std::fs::create_dir_all(runs).ok();
         let out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(format!("{repo}/runs/worker.out"))
+            .open(runs.join("worker.out"))
             .expect("open runs/worker.out");
         let err = out.try_clone().unwrap();
         match Command::new(python)
@@ -213,12 +218,12 @@ impl Supervisor {
     }
 
     /// Spawn an arbitrary supervised command (patcher etc.) -> runs/<logname>.out
-    pub fn start_cmd(&mut self, cmd: &str, args: &[String], repo: &str, logname: &str) {
-        std::fs::create_dir_all(format!("{repo}/runs")).ok();
+    pub fn start_cmd(&mut self, cmd: &str, args: &[String], runs: &std::path::Path, logname: &str) {
+        std::fs::create_dir_all(runs).ok();
         let out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(format!("{repo}/runs/{logname}.out"))
+            .open(runs.join(format!("{logname}.out")))
             .expect("open runs log");
         let err = out.try_clone().unwrap();
         match Command::new(cmd).args(args).stdout(Stdio::from(out)).stderr(Stdio::from(err)).spawn()

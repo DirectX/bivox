@@ -263,6 +263,16 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// writable log/commits dir: repo/runs in dev, $XDG_RUNTIME_DIR/bivox when
+    /// installed under /usr (read-only repo)
+    fn runs_dir(&self) -> std::path::PathBuf {
+        if self.args.repo.starts_with("/usr") {
+            runtime_dir("")
+        } else {
+            std::path::PathBuf::from(format!("{}/runs", self.args.repo))
+        }
+    }
+
     fn note(&self, s: &str) {
         println!("[core] {s}", );
     }
@@ -306,9 +316,9 @@ impl Daemon {
             "--wait-sec".into(),
             wait.into(),
             "--log".into(),
-            format!("{}/runs/patches.jsonl", self.args.repo),
+            self.runs_dir().join("patches.jsonl").to_string_lossy().to_string(),
         ];
-        self.patch_sup.start_cmd(&py, &args, &self.args.repo, "patcher");
+        self.patch_sup.start_cmd(&py, &args, &self.runs_dir(), "patcher");
         self.note(&format!("patcher spawned (app={mode})"));
     }
 
@@ -337,7 +347,7 @@ impl Daemon {
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(format!("{}/runs/commits.jsonl", self.args.repo))
+            .open(self.runs_dir().join("commits.jsonl"))
         {
             let _ = writeln!(f, "{line}");
         }
@@ -522,16 +532,24 @@ impl Daemon {
     }
 
     fn start_worker(&mut self) {
+        let runs = self.runs_dir();
         let backend = self.args.config.str_or("core.worker_backend", "python");
+        let mut extra = self.args.worker_extra.clone();
+        if let Some(md) = self.args.config.get("worker.models_dir") {
+            if !md.is_empty() {
+                extra.push("--models".into());
+                extra.push(md.clone());
+            }
+        }
         if backend == "rust" {
             let bin = self.args.config.str_or(
                 "core.worker_binary",
                 &format!("{}/asr-rs/target/release/asr-worker", self.args.repo));
-            self.sup.start_cmd(&bin, &self.args.worker_extra, &self.args.repo, "worker");
+            self.sup.start_cmd(&bin, &extra, &runs, "worker");
             self.note(&format!("worker spawned (rust: {bin})"));
         } else {
             self.sup
-                .start(&self.args.python, &self.args.repo, &self.args.worker_extra);
+                .start(&self.args.python, &self.args.repo, &extra, &runs);
             self.note("worker spawned (python)");
         }
     }
@@ -630,15 +648,20 @@ fn main() -> ExitCode {
 
     let mut sup = Supervisor::new();
     let started_at = if args.spawn {
+        let runs0 = if args.repo.starts_with("/usr") {
+            runtime_dir("")
+        } else {
+            std::path::PathBuf::from(format!("{}/runs", args.repo))
+        };
         let backend = args.config.str_or("core.worker_backend", "python");
         if backend == "rust" {
             let bin = args.config.str_or(
                 "core.worker_binary",
                 &format!("{}/asr-rs/target/release/asr-worker", args.repo));
-            sup.start_cmd(&bin, &args.worker_extra, &args.repo, "worker");
+            sup.start_cmd(&bin, &args.worker_extra, &runs0, "worker");
             println!("[core] worker spawned (rust: {bin})");
         } else {
-            sup.start(&args.python, &args.repo, &args.worker_extra);
+            sup.start(&args.python, &args.repo, &args.worker_extra, &runs0);
             println!("[core] worker spawned (python)");
         }
         Some(Instant::now())

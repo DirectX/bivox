@@ -27,3 +27,4 @@ feeds/
 .DS_Store
 .env
 runs/
+dist/

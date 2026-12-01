@@ -4,7 +4,7 @@
 > text appears **in the focused app**, live, with automatic US-English ⇄ Russian
 > switching. Near-zero-latency streaming ASR powered by **GigaAM-v4**.
 
-Status: **M6.1 ✅ all-Rust ONNX worker (ort, CPU RTF 0.14, G1–G4 green, torch/conda gone from runtime — docs/M6_1_RESULTS.md). → M6.2 deb packaging.** This README
+Status: **M6 complete 2026-11-30 — v0.2.0: all-Rust ONNX runtime (ort CPU) + split deb packages (bivox 7.9 MB + bivox-models 499 MB) + portable tarball, GitHub-Release-ready (docs/M6_2_RESULTS.md). Remaining: fresh-VM install smoke, public repo push.** This README
 is the single source of truth for the plan; settled choices live in the
 [Decision Log](#12-decision-log) (§12).
 

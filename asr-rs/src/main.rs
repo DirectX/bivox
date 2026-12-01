@@ -71,6 +71,7 @@ fn parse() -> Args {
             "--vad-thresh-lo" => a.vad_thresh_lo = arg(&mut it, 0.35f32),
             "--vad-win-s" => a.vad_win_s = arg(&mut it, 2.0f32),
             "--out" => a.out = it.next().map(PathBuf::from),
+            "--models" => a.models = PathBuf::from(it.next().unwrap_or_default()),
             "--device" | "--input" | "--vad-block-ms" => {
                 it.next();
             }

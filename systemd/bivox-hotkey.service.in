@@ -1,0 +1,13 @@
+[Unit]
+Description=BiVox Right-Alt hotkey watcher
+After=bivox-core.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/sg input -c "@REPO@/bin/bivox-hotkey"
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

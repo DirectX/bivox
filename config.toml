@@ -8,10 +8,11 @@ release_delay_ms = 1500     # yellow release-OK after this much speech (D-011)
 endpoint_ms = 600           # VAD silence -> asr.final
 autostart_patcher = "auto"  # "" (off) | "auto" (focused app) | "<app name>"
 patcher_python = "/usr/bin/python3"   # system python (has pyatspi)
-worker_backend = "rust"       # "rust" (ort, M6.1) | "python" (conda torch, dev)
+worker_backend = "python"     # dev default; packaged config uses "rust" + models_dir
 worker_binary = ""            # empty = <repo>/asr-rs/target/release/asr-worker
 
 [worker]
+models_dir = ""  # empty = BIVOX_MODELS_DIR env or /usr/share/bivox/models
 device = "cuda:0"           # or "cpu"
 ctx_ms = 320                # 160 | 320 | 640 (future context)
 head = "e2e"                # "e2e" formatted | "raw" plain
