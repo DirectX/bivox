@@ -361,6 +361,17 @@ fn models_ready(args: &Args) -> bool {
     models_path(args).join("onnx/streaming").exists()
 }
 
+/// Worker args — ALWAYS explicit --models. v0.2.3 bug: the initial boot spawn
+/// passed no --models while the restart path did, so the first worker looked
+/// at the hardcoded dev path, died, and only recovered on respawn.
+fn worker_extra_args(args: &Args) -> Vec<String> {
+    let mut extra = args.worker_extra.clone();
+    let mp = models_path(args);
+    extra.push("--models".into());
+    extra.push(mp.to_string_lossy().to_string());
+    extra
+}
+
 /// pactl source list: (name, is_default), capped at 10
 fn list_sources() -> Vec<(String, bool)> {
     let def = Command::new("pactl").args(["get-default-source"])
@@ -736,12 +747,7 @@ impl Daemon {
     fn start_worker(&mut self) {
         let runs = self.runs_dir();
         let backend = self.args.config.str_or("core.worker_backend", "python");
-        let mut extra = self.args.worker_extra.clone();
-        let mp = models_path(&self.args);
-        if mp != PathBuf::from(format!("{}/models", self.args.repo)) || self.args.config.get("worker.models_dir").is_some() {
-            extra.push("--models".into());
-            extra.push(mp.to_string_lossy().to_string());
-        }
+        let extra = worker_extra_args(&self.args);
         if backend == "rust" {
             let bin = self.args.config.str_or(
                 "core.worker_binary",
@@ -855,14 +861,17 @@ fn main() -> ExitCode {
             std::path::PathBuf::from(format!("{}/runs", args.repo))
         };
         let backend = args.config.str_or("core.worker_backend", "python");
+        let extra0 = worker_extra_args(&args);
         if backend == "rust" {
             let bin = args.config.str_or(
                 "core.worker_binary",
                 &format!("{}/asr-rs/target/release/asr-worker", args.repo));
-            sup.start_cmd(&bin, &args.worker_extra, &runs0, "worker");
+            println!("[core] boot worker: {bin} args {extra0:?} (models: {})",
+                     models_path(&args).display());
+            sup.start_cmd(&bin, &extra0, &runs0, "worker");
             println!("[core] worker spawned (rust: {bin})");
         } else {
-            sup.start(&args.python, &args.repo, &args.worker_extra, &runs0);
+            sup.start(&args.python, &args.repo, &extra0, &runs0);
             println!("[core] worker spawned (python)");
         }
         Some(Instant::now())

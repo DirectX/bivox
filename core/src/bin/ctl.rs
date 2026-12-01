@@ -26,10 +26,9 @@ fn doctor() {
             let apps = String::from_utf8_lossy(&o.stdout).trim().to_string();
             let n = apps.split(", ").count();
             println!("a11y apps on bus: {n} — {apps}");
-            println!("  (injection works in GTK apps: Text Editor, gedit, Terminal*;");
-            println!("   Electron apps — VS Code, Chrome, Telegram — expose unreliable");
-            println!("   a11y text trees: expect no/patchy input there. GNOME Terminal");
-            println!("   intentionally refuses synthetic input — use a text editor to test)");
+            println!("  (injectable: GTK editors/apps — Text Editor, gedit,…;");
+            println!("   Electron — VS Code, Chrome, Telegram — best-effort only;");
+            println!("   GNOME Terminal refuses synthetic input by design.)");
         }
         Ok(o) => println!("a11y probe FAILED: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("?").trim()),
         Err(e) => println!("a11y probe: cannot run /usr/bin/python3 ({e}) — python3-pyatspi installed?"),

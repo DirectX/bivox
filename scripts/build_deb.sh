@@ -133,21 +133,18 @@ fi
 cat <<MSG
 
 BiVox $VER installed.
-  • Hotkey group (once):  sudo usermod -aG input $USER   then RE-LOGIN.
+  • Hotkey group (once):  sudo usermod -aG input ${SUDO_USER:-$USER}   then RE-LOGIN.
   • (Re)start / re-activate at any time:
         systemctl --user restart --now bivox-core bivox-hotkey
     — safe to run after every install/upgrade; prints nothing on success.
   • Tray icon: right-click → 🧠 Model / 🎤 Input device menus.
-  • Test dictation in a GTK editor first (GNOME Text Editor / gedit):
+  • Test dictation in a GTK editor (GNOME Text Editor / gedit):
         sudo apt install gnome-text-editor
     Electron apps (VS Code, Chrome, Telegram) expose unreliable a11y text
     trees — injection there is best-effort; GNOME Terminal refuses
-    synthetic input by design. Diagnose:  bivox-ctl doctor
-  • Test dictation in a GTK editor first (GNOME Text Editor / gedit):
-        sudo apt install gnome-text-editor
-    Electron apps (VS Code, Chrome, Telegram) expose unreliable a11y text
-    trees — injection there is best-effort; GNOME Terminal refuses
-    synthetic input by design. Diagnose:  bivox-ctl doctor
+    synthetic input by design. Apps opened BEFORE this install are
+    invisible to AT-SPI — restart them once.
+  • Diagnose anything:  bivox-ctl doctor
 MSG
 exit 0
 X

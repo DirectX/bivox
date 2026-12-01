@@ -321,6 +321,8 @@ def main():
                     help="sliding VAD context window seconds")
     ap.add_argument("--endpoint-ms", type=int, default=600)
     ap.add_argument("--input", default=None, help="PortAudio input device index")
+    ap.add_argument("--models", default=None,
+                    help="ONNX dir (rust worker); ignored — torch loads from HF cache")
     ap.add_argument("--out", help="jsonl log of all published messages")
     asyncio.run(amain(ap.parse_args()))
 
