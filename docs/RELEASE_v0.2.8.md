@@ -59,14 +59,51 @@ item after this polish settles.
 
 Suites at tag: G2 3/3 · M1 21/21 (rust, G4) · M3 13/13 · E2E 8/8 · refusal 5/5 · M2 9/9.
 
+## 4. Packaging fix — models dependency (D-022 root-cause)
+While testing you hit a genuine bug in my **release policy**, not just the app:
+
+```
+bivox-models-ru-en : Depends: bivox (= 0.2.6) but 0.2.8 is to be installed
+```
+
+The shipped `models_0.2.6` carried a **hard** `Depends: bivox (= 0.2.6)` (built
+before I loosened it), and my permanent cross-release link pointed at exactly
+that file — so any clean install of new code + old models failed, and anyone
+who upgraded code to 0.2.8 got a **broken** models package.
+
+Three compounding mistakes, all fixed:
+1. **Hash-gate measured only the ONNX payload, not package metadata.** A
+   `=` → `>=` change alters the .deb but the gate saw "UNCHANGED" — pinning the
+   broken build forever. Gate now hashes **payload + control + manifest**.
+2. **Models version was static.** Even a rebuild wouldn't raise the number, so
+   apt saw no upgrade. Now the gate **auto-bumps** the last component
+   (0.2.6 → 0.2.7) whenever the package hash changes.
+3. **Metadata lived inline in the build script** (invisible to hashing). Moved
+   to tracked `packaging/models.control.in` + `packaging/models.manifest.toml`.
+
+This release therefore ships **both** `bivox_0.2.8_amd64.deb` and
+`bivox-models-ru-en_0.2.7_all.deb` (the corrected dependency). Verified with
+`apt install --dry-run` of the two together: solves cleanly, no conflict.
+
 <!-- bivox-install-matrix -->
 ## Install
 
 | Component | Package |
 | --- | --- |
 | Engine (code) | `bivox_0.2.8_amd64.deb` (this release) |
-| Models (unchanged, v0.2.6) | [https://github.com/DirectX/bivox/releases/download/v0.2.6/bivox-models-ru-en_0.2.6_all.deb](https://github.com/DirectX/bivox/releases/download/v0.2.6/bivox-models-ru-en_0.2.6_all.deb) — already installed if you have any BiVox ≥ 0.2.6 |
+| Models (dependency-fixed) | `bivox-models-ru-en_0.2.7_all.deb` (this release) |
 
 ```bash
-sudo apt install ./bivox_0.2.8_amd64.deb
+# fresh install
+sudo apt install ./bivox_0.2.8_amd64.deb ./bivox-models-ru-en_0.2.7_all.deb
+
+# already have models 0.2.6 from an earlier install? repair the broken dep:
+sudo apt install ./bivox-models-ru-en_0.2.7_all.deb   # bumps 0.2.6 -> 0.2.7 (>= bivox 0.2.6)
+sudo apt install -f                                   # if apt flagged bivox-models-ru-en broken
 ```
+
+Models 0.2.7 installs alongside **any** BiVox code ≥ 0.2.6, so future
+code-only releases won't break it again.
+
+Suites at tag: G2 3/3 · M1 21/21 (rust, G4) · M2 9/9 · M3 13/13 · E2E 8/8 ·
+refusal 5/5 · apt dry-run solve rc=0 for code 0.2.8 + models 0.2.7.

@@ -120,7 +120,8 @@ if [ -n "$MISS" ]; then
     echo "BiVox: AUTO-INSTALL FAILED — run manually:  sudo apt install$MISS"
   fi
 fi
-if [ ! -d /usr/share/bivox/models/onnx/streaming ]; then
+if [ ! -d /usr/share/bivox/models-ru-en/onnx/streaming ] \
+   && ! ls /usr/share/bivox/models.d/*.toml >/dev/null 2>&1; then
   echo "BiVox: models NOT installed — tray icon will be RED until you run:"
   echo "  sudo apt install ./bivox-models-ru-en_*_all.deb"
 fi
@@ -176,7 +177,11 @@ X
 
 chmod 755 $C/DEBIAN/postinst $C/DEBIAN/prerm
 
-echo "== models payload hash gate =="
+echo "== models package hash gate =="
+# D-022 lesson: hash the WHOLE package (payload + control + manifest), not
+# just ONNX — a metadata-only change (e.g. Depends: = -> >=) still produces a
+# different .deb and MUST force a rebuild, else a broken package is pinned
+# "UNCHANGED" forever.
 MHASH=$(cat models/onnx/streaming/v4_rnnt_dynamic_stream_step.onnx \
          models/onnx/streaming/v4_rnnt_dynamic_stream_frontend.onnx \
          models/onnx/streaming/v4_rnnt_dynamic_e2e_decoder.onnx \
@@ -191,13 +196,17 @@ MHASH=$(cat models/onnx/streaming/v4_rnnt_dynamic_stream_step.onnx \
          models/onnx/vad/vad.onnx models/onnx/vad/vad.yaml \
          models/onnx/golden/mel_filters.f32 models/onnx/golden/window_hann320.f32 \
          models/onnx/golden/tokenizer_e2e.json models/onnx/golden/tokenizer_raw.json \
+         packaging/models.control.in packaging/models.manifest.toml \
          | sha256sum | cut -d" " -f1)
 PREV=$(cat $STATE_DIR/models.sha256 2>/dev/null || echo "")
 if [ "$MHASH" = "$PREV" ] && [ "${BIVOX_FORCE_MODELS:-0}" != 1 ]; then
-  echo "models UNCHANGED ($MHASH) — skipping models build (v$MODELS_VER stays current)"
+  echo "models UNCHANGED ($MHASH) — skipping build (v$MODELS_VER current)"
   SKIP_MODELS=1
 else
-  echo "models CHANGED (${PREV:-none} -> $MHASH) — building bivox-models-ru-en_$MODELS_VER"
+  # bump the last numeric component so apt sees a strictly newer package
+  NEW_VER=$(awk -F. -v OFS=. '{$NF=$NF+1; print}' <<< "$MODELS_VER")
+  echo "models CHANGED (${PREV:-none} -> $MHASH) — v$MODELS_VER -> v$NEW_VER, rebuilding"
+  MODELS_VER="$NEW_VER"
   SKIP_MODELS=0
   echo "$MHASH" > $STATE_DIR/models.sha256
   echo "$MODELS_VER" > $STATE_DIR/models.ver
@@ -222,32 +231,10 @@ cp models/onnx/vad/vad.onnx models/onnx/vad/vad.yaml $M/usr/share/bivox/models-r
 for f in mel_filters.f32 window_hann320.f32 tokenizer_e2e.json tokenizer_raw.json; do
   cp models/onnx/golden/$f $M/usr/share/bivox/models-ru-en/onnx/golden/
 done
-cat > $M/usr/share/bivox/models.d/ru-en.toml <<'X'
-# BiVox model manifest — discovered by bivox-core tray "Model" submenu.
-# One file per installed bivox-models-* package; core needs no dpkg.
-slug = "ru-en"
-name = "GigaAM-v4 RU/EN"
-pkg = "bivox-models-ru-en"
-dir = "/usr/share/bivox/models-ru-en"
-languages = "ru,en"
-streaming = true
-X
-
-cat > $M/DEBIAN/control <<X
-Package: bivox-models-ru-en
-Version: $MODELS_VER
-Architecture: all
-Maintainer: denis <denis@ryzen>
-Depends: bivox (>= 0.2.6)
-Provides: bivox-models
-Priority: optional
-Section: utils
-Description: BiVox model pack ru-en — GigaAM-v4 RNN-T streaming ONNX + VAD
- Streaming ASR graphs (238M, MIT), tokenizer tables, VAD graph and golden
- frontend tables required by /usr/bin/bivox-asr-worker. Installs a model
- manifest so the tray "Model" menu lists it automatically. Multiple packs
- (monolingual, other pairs) can coexist under /usr/share/bivox/models.d/.
-X
+cp packaging/models.manifest.toml $M/usr/share/bivox/models.d/ru-en.toml
+# control from tracked template; inject dynamic Version after Package line
+sed "s/^Package: bivox-models-ru-en$/&\nVersion: $MODELS_VER/" \
+    packaging/models.control.in > $M/DEBIAN/control
 
 fi
 echo "$SKIP_MODELS" > $OUT/models.built   # transient build flag (dist/ is gitignored)
