@@ -59,51 +59,16 @@ def find_app(name_contains: str):
 
 def _active_query():
     """Poll AT-SPI states directly (focus events fire only on transitions).
-    GTK4 marks FOCUSED on the *widget*, several levels under the app."""
-    desk = pyatspi.Registry.getDesktop(0)
-    EDIT_ROLES = ("text", "text box", "entry", "document text", "paragraph")
+    GTK4 marks FOCUSED on the *widget*, several levels under the app — the
+    single-pass scan reaches depth 35 (SourceView nests deep)."""
+    scans = scan_apps()
     fallback = None
-    for i in range(desk.childCount):
-        try:
-            app = desk.getChildAtIndex(i)
-            aname = app.name or ""
-        except Exception:
-            continue
-        if aname.lower() in ("gnome-shell", "mutter-x11-frames", ""):
-            continue
-        budget = [250]
-
-        def walk(acc, d=0):
-            if budget[0] <= 0 or d > 9:
-                return None
-            budget[0] -= 1
-            try:
-                role = acc.getRoleName()
-                ss = acc.getState()
-            except Exception:
-                return None
-            if role in EDIT_ROLES and ss.contains(pyatspi.STATE_FOCUSED):
-                return "edit"
-            if role in ("frame", "window") and ss.contains(pyatspi.STATE_FOCUSED) \
-                    and fallback is None:
-                return "frame"
-            for j in range(acc.childCount):
-                try:
-                    r = walk(acc.getChildAtIndex(j), d + 1)
-                except Exception:
-                    continue
-                if r:
-                    return r
-            return None
-
-        try:
-            hit = walk(app)
-        except Exception:
-            hit = None
-        if hit == "edit" and aname:
-            return aname
-        if hit == "frame" and aname and fallback is None:
-            fallback = aname
+    for m in scans:
+        if m["focused_edit"] and m["name"]:
+            return m["name"]
+        if fallback is None and m["name"] and any(
+                "FOCUSED" in f or "ACTIVE" in f for f in m["frames"]):
+            fallback = m["name"]
     return fallback
 
 
@@ -140,7 +105,201 @@ def focused_app_name(timeout=0.5):
     return got["name"] or _active_query()
 
 
-def find_editable(acc, depth=0, maxd=25):
+def watch_file():
+    base = os.environ.get("BIVOX_RUNTIME") or os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "bivox")
+    return os.path.join(base, "focus.json")
+
+
+def read_last_editable(max_age=90.0):
+    """Fresh last-known editable focus target from the persistent watcher."""
+    try:
+        with open(watch_file()) as f:
+            d = json.load(f)
+        le = d.get("last_editable") or {}
+        if le.get("app") and time.time() - le.get("ts", 0) <= max_age:
+            return le["app"]
+    except Exception:
+        pass
+    return ""
+
+
+def watch_loop():
+    """Persistent focus-event logger (spawned by bivox-core at boot).
+    Events fire on transitions even on stacks where STATE_FOCUSED is
+    never exposed — this is the reliable focus channel on GNOME 50."""
+    import gi
+    from gi.repository import GLib
+    path = watch_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    state = {"last_editable": None, "last_any": None}
+
+    def cb(event):
+        try:
+            src = event.source
+            app = src.getApplication()
+            role = src.getRoleName()
+            if not app or not app.name:
+                return False
+            entry = {"app": app.name, "role": role, "ts": time.time()}
+            if role in EDIT_ROLES_G:
+                state["last_editable"] = entry   # NOT clobbered by non-edit switches
+            state["last_any"] = entry
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(state, f)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+        return False
+
+    pyatspi.Registry.registerEventListener(cb, "focus")
+    pyatspi.Registry.registerEventListener(cb, "object:state-changed:focused")
+    print(f"[watch] logging focus events to {path}", flush=True)
+    GLib.MainLoop().run()
+
+
+EDIT_ROLES_G = ("text", "text box", "entry", "document text", "paragraph")
+
+
+def shell_focus():
+    """Compositor-authoritative focus: gnome-shell's own a11y tree marks the
+    currently-focused window node (STATE_FOCUSED under 'Main stage'). GTK4
+    clients on GNOME 50 often never expose STATE_FOCUSED themselves, but the
+    shell always does. Returns (window_name, role, extras) or None."""
+    desk = pyatspi.Registry.getDesktop(0)
+    for app in desk:
+        try:
+            if (app.name or "") != "gnome-shell":
+                continue
+        except Exception:
+            continue
+        budget = [2000]
+
+        def walk(acc, d=0):
+            if budget[0] <= 0 or d > 8:
+                return None
+            budget[0] -= 1
+            try:
+                role = acc.getRoleName()
+                ss = acc.getState()
+            except Exception:
+                return None
+            if role in ("window", "frame", "dialog") and \
+                    ss.contains(pyatspi.STATE_FOCUSED):
+                info = {"name": "", "role": role, "depth": d}
+                try:
+                    info["name"] = acc.name or ""
+                except Exception:
+                    pass
+                for q, key in (("queryAccessibleAttributes", "attrs"),):
+                    try:
+                        if hasattr(acc, q):
+                            info[key] = getattr(acc, q)()
+                    except Exception:
+                        pass
+                for attr, getter in (("desc", "queryDescription"), ("id", "queryComponent")):
+                    try:
+                        v = getattr(acc, getter)()
+                        if attr == "id":
+                            info["extents"] = v.getPosition(pyatspi.DESKTOP_COORDS)
+                    except Exception:
+                        pass
+                # children names (dialogs carry titles as children labels)
+                kids = []
+                for i in range(min(acc.childCount, 6)):
+                    try:
+                        c = acc.getChildAtIndex(i)
+                        kids.append((c.getRoleName(), (c.name or "")[:40]))
+                    except Exception:
+                        continue
+                info["kids"] = kids
+                return info
+            for i in range(min(acc.childCount, 40)):
+                try:
+                    r = walk(acc.getChildAtIndex(i), d + 1)
+                except Exception:
+                    continue
+                if r:
+                    return r
+            return None
+
+        try:
+            return walk(app)
+        except Exception:
+            return None
+    return None
+
+
+def scan_apps():
+    """ONE pass over the a11y bus. Returns per-app info:
+    {name, frames: [(role, states)], has_edit, focused_edit}.
+    Depth 35 covers gnome-text-editor's deeply-nested SourceView."""
+    desk = pyatspi.Registry.getDesktop(0)
+    out = []
+    for i in range(desk.childCount):
+        try:
+            app = desk.getChildAtIndex(i)
+            aname = app.name or ""
+        except Exception:
+            continue
+        if aname.lower() in ("gnome-shell", "mutter-x11-frames", ""):
+            continue
+        info = {"name": aname, "frames": [], "has_edit": False,
+                "focused_edit": False}
+        budget = [3000]
+
+        def walk(acc, d=0):
+            if budget[0] <= 0 or d > 35:
+                return
+            budget[0] -= 1
+            try:
+                role = acc.getRoleName()
+                ss = acc.getState()
+            except Exception:
+                return
+            if role in EDIT_ROLES_G:
+                info["has_edit"] = True
+                if ss.contains(pyatspi.STATE_FOCUSED):
+                    info["focused_edit"] = True
+            elif role in ("frame", "window", "dialog"):
+                st = []
+                if ss.contains(pyatspi.STATE_FOCUSED):
+                    st.append("FOCUSED")
+                if ss.contains(pyatspi.STATE_ACTIVE):
+                    st.append("ACTIVE")
+                if ss.contains(pyatspi.STATE_SHOWING):
+                    st.append("showing")
+                info["frames"].append(f"{role}[{','.join(st) or '-'}]")
+            for j in range(acc.childCount):
+                try:
+                    walk(acc.getChildAtIndex(j), d + 1)
+                except Exception:
+                    continue
+
+        try:
+            walk(app)
+        except Exception:
+            pass
+        out.append(info)
+    return out
+
+
+def apps_with_editables(scans=None):
+    scans = scans if scans is not None else scan_apps()
+    return [m["name"] for m in scans if m["has_edit"]]
+
+
+def focus_map(scans=None):
+    scans = scans if scans is not None else scan_apps()
+    lines = []
+    for m in scans:
+        fr = " ".join(m["frames"]) or "(no frames)"
+        lines.append(f"  {m['name']!r}: {fr} edit={m['has_edit']}")
+    return "\n".join(lines)
+
+
+def find_editable(acc, depth=0, maxd=35):
     if depth > maxd:
         return None
     try:
@@ -267,26 +426,53 @@ def run(sock, app_spec, anchor, logpath, a_wait=30.0):
         return 2
     f = s.makefile("r")
 
-    # resolve target app
+    # resolve target app: poll focus for up to a_wait seconds (the editor may
+    # gain keyboard focus shortly after the session starts), then fall back to
+    # the SINGLE app exposing an editable text widget (safe: anchor=end appends)
     if app_spec == "auto":
-        name = focused_app_name()
+        name = read_last_editable()
+        if name:
+            print(f"[inject] auto: watcher target {name!r} (fresh focus event)",
+                  flush=True)
+        scans = None
+        deadline = time.time() + min(a_wait, 6.0)
+        tries = 0
+        while not name and time.time() < deadline and tries < 2:
+            tries += 1
+            name = focused_app_name()  # brief event capture + one state scan
+            if name:
+                break
+            scans = scan_apps()
+            cands = [m["name"] for m in scans if m["has_edit"]]
+            if len(cands) == 1:
+                name = cands[0]
+                print(f"[inject] auto: focus empty — sole editable app {name!r}",
+                      flush=True)
+                break
+            time.sleep(0.3)
         if not name:
-            # fallback: first app with an editable widget other than ourselves
-            name = ""
+            scans = scans if scans is not None else scan_apps()
+            cands = [m["name"] for m in scans if m["has_edit"]]
+            print(f"[inject] auto: focused app = '' — ambiguous editable set "
+                  f"{cands}; focus map:\n{focus_map(scans)}\n"
+                  f"  -> guaranteed fix: pin the target in config.toml: "
+                  f"autostart_patcher = \"gnome-text-editor\" (resolves by "
+                  f"app name, no focus detection). Focus watcher: "
+                  f"{watch_file()} (fresh events make 'auto' work everywhere)",
+                  file=sys.stderr, flush=True)
         print(f"[inject] auto: focused app = {name!r}", flush=True)
         app_spec = name or app_spec
     app = None
-    for _ in range(int(a_wait * 10)):
+    for _ in range(int(max(a_wait, 0.5) * 10)):
         app = find_app(app_spec) if app_spec != "auto" else None
         if app:
             break
         time.sleep(0.1)
-        if app_spec == "auto":
-            break
     if app is None:
         print(f"app {app_spec!r} not on a11y bus after {a_wait:.0f}s — is it RUNNING? "
               f"(open it first; this test suite closes it on cleanup)\n"
-              f"apps currently on the bus: {visible_apps()}", file=sys.stderr)
+              f"apps currently on the bus: {visible_apps()}\n"
+              f"focus map:\n{focus_map()}", file=sys.stderr)
         return 3
     acc = find_editable(app)
     if acc is None:
@@ -359,12 +545,35 @@ def main():
                     help="end (default): dictate AFTER existing text (safe); "
                          "clear: wipe buffer first (tests)")
     ap.add_argument("--log", default=None)
+    ap.add_argument("--watch", action="store_true",
+                    help="persistent focus-event logger (spawned by core)")
+    ap.add_argument("--probe", action="store_true",
+                    help="print a11y scan summary and exit (diagnostics)")
     ap.add_argument("--wait-sec", type=float, default=30.0,
                     help="wait for the target app to appear on the a11y bus")
     a = ap.parse_args()
     anchor = a.anchor
     sock = a.sock or os.path.join(
         os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "bivox", "bus.sock")
+    if a.watch:
+        watch_loop()
+        return 0
+    if a.probe:
+        scans = scan_apps()
+        print(f"== injector probe ({len(scans)} apps) ==")
+        for m in scans:
+            fr = " ".join(m["frames"]) or "(no frames)"
+            flag = "EDIT" if m["has_edit"] else "    "
+            foc = " FOCUSED-EDIT" if m["focused_edit"] else ""
+            print(f"  {flag} {m['name']!r}: {fr}{foc}")
+        cands = [m["name"] for m in scans if m["has_edit"]]
+        print(f"editable apps: {cands}")
+        auto = _active_query() or (cands[0] if len(cands) == 1 else "AMBIGUOUS")
+        print(f"resolved auto target: {auto}")
+        print(f"shell focus: {shell_focus()}")
+        print(f"watcher file: {read_last_editable() or '(empty/stale)'} "
+              f"@ {watch_file()}")
+        return 0
     sys.exit(run(sock, a.app, anchor, a.log, a.wait_sec))
 
 

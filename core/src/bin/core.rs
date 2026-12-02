@@ -412,6 +412,7 @@ struct Daemon {
     snap: Arc<Mutex<serde_json::Value>>,
     sup: Supervisor,
     patch_sup: Supervisor,
+    watch_sup: Supervisor,
     args: Args,
     tray: TrayIcon,
     m_auto: MenuItem,
@@ -465,6 +466,33 @@ impl Daemon {
     }
 
     /// config core.autostart_patcher: "" = off | "auto" | "<app name substring>"
+    fn injector_script(&self) -> String {
+        let script = self.args.config.str_or("core.patcher_script", "");
+        if !script.is_empty() {
+            script
+        } else if std::path::Path::new("/usr/share/bivox/atspi_inject.py").exists() {
+            "/usr/share/bivox/atspi_inject.py".to_string()
+        } else {
+            format!("{}/tools/atspi_inject.py", self.args.repo)
+        }
+    }
+
+    /// Persistent focus-event logger: on GNOME 50 stacks STATE_FOCUSED is
+    /// never exposed, so resolution relies on focus EVENTS captured live.
+    /// Started at boot when autostart_patcher is on; respawned if it dies.
+    fn start_watcher(&mut self) {
+        if self.args.config.str_or("core.autostart_patcher", "").is_empty() {
+            return;
+        }
+        if self.watch_sup.child.is_some() || self.watch_sup.failed {
+            return;
+        }
+        let py = self.args.config.str_or("core.patcher_python", "/usr/bin/python3");
+        let args = vec![self.injector_script(), "--watch".into()];
+        self.watch_sup.start_cmd(&py, &args, &self.runs_dir(), "watcher");
+        self.note("focus watcher spawned");
+    }
+
     fn spawn_patcher(&mut self) {
         let mode = self.args.config.str_or("core.autostart_patcher", "");
         if mode.is_empty() || self.patch_sup.child.is_some() {
@@ -474,14 +502,7 @@ impl Daemon {
         self.patch_sup.kill();
         let py = self.args.config.str_or("core.patcher_python", "/usr/bin/python3");
         let wait = if mode == "auto" { "3" } else { "6" };
-        let script = self.args.config.str_or("core.patcher_script", "");
-        let script = if !script.is_empty() {
-            script
-        } else if std::path::Path::new("/usr/share/bivox/atspi_inject.py").exists() {
-            "/usr/share/bivox/atspi_inject.py".to_string()
-        } else {
-            format!("{}/tools/atspi_inject.py", self.args.repo)
-        };
+        let script = self.injector_script();
         let args: Vec<String> = vec![
             script,
             "--app".into(),
@@ -558,6 +579,7 @@ impl Daemon {
             "bus_alive": self.bus.alive.load(Relaxed),
             "worker_restarts": self.sup.restarts,
             "patcher": if self.patch_sup.child.is_some() { "running" } else { "stopped" },
+            "watcher": if self.watch_sup.child.is_some() { "running" } else { "stopped" },
             "a11y_bridge": if self.a11y { "healthy" } else { "healed-at-boot" },
             "runs": self.runs_dir().to_string_lossy().to_string(),
         });
@@ -775,6 +797,10 @@ impl Daemon {
         }
         // patcher exits on asr.final by itself; reap silently
         let _ = self.patch_sup.poll_death();
+        if self.watch_sup.poll_death().is_some() {
+            self.note("watcher died — respawning");
+            self.start_watcher();
+        }
         // ended -> idle
         if self.st == St::Ended
             && self.ended_at.map_or(false, |t| t.elapsed() > Duration::from_secs(3))
@@ -817,6 +843,7 @@ impl Daemon {
 
     fn shutdown(&mut self) {
         self.patch_sup.kill();
+        self.watch_sup.kill();
         if let Some(ch) = self.sup.child.as_mut() {
             let _ = ch.kill();
         }
@@ -945,6 +972,7 @@ fn main() -> ExitCode {
         snap,
         sup,
         patch_sup: Supervisor::new(),
+        watch_sup: Supervisor::new(),
         args,
         tray,
         m_auto,
@@ -960,6 +988,7 @@ fn main() -> ExitCode {
     };
     d.refresh_tray();
     d.status();
+    d.start_watcher();
 
     let mut quit = false;
     while !quit {
