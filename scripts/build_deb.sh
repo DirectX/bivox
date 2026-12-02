@@ -4,7 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
-VER=${BIVOX_VERSION:-0.2.2}
+VER=${BIVOX_VERSION:-0.2.7}
+# models package version — bumps ONLY when the model payload hash changes
+STATE_DIR=$REPO/packaging
+mkdir -p $STATE_DIR
+[ -f $STATE_DIR/models.ver ] || [ ! -f dist/models.ver ] || mv dist/models.ver dist/models.sha256 $STATE_DIR/ 2>/dev/null || true
+MODELS_VER=${BIVOX_MODELS_VERSION:-$(cat $STATE_DIR/models.ver 2>/dev/null || echo 0.2.6)}
 OUT=$REPO/dist
 BUILD=$OUT/build
 export PATH=$HOME/.cargo/bin:$PATH
@@ -79,7 +84,7 @@ Version: $VER
 Architecture: amd64
 Maintainer: denis <denis@ryzen>
 Depends: libpipewire-0.3-0t64, pipewire-bin, wl-clipboard, python3, python3-gi, python3-pyatspi, libasound2t64
-Recommends: bivox-models (>= 0.2.0)
+Recommends: bivox-models-ru-en
 Priority: optional
 Section: utils
 Description: BiVox — ru/en live voice dictation into the focused app
@@ -117,7 +122,7 @@ if [ -n "$MISS" ]; then
 fi
 if [ ! -d /usr/share/bivox/models/onnx/streaming ]; then
   echo "BiVox: models NOT installed — tray icon will be RED until you run:"
-  echo "  sudo apt install ./bivox-models_*_all.deb"
+  echo "  sudo apt install ./bivox-models-ru-en_*_all.deb"
 fi
 # activate services in the CURRENT user session (postinst runs as root via
 # sudo; SUDO_USER carries the desktop login). Best-effort — autostart enabler
@@ -171,6 +176,34 @@ X
 
 chmod 755 $C/DEBIAN/postinst $C/DEBIAN/prerm
 
+echo "== models payload hash gate =="
+MHASH=$(cat models/onnx/streaming/v4_rnnt_dynamic_stream_step.onnx \
+         models/onnx/streaming/v4_rnnt_dynamic_stream_frontend.onnx \
+         models/onnx/streaming/v4_rnnt_dynamic_e2e_decoder.onnx \
+         models/onnx/streaming/v4_rnnt_dynamic_e2e_joint.onnx \
+         models/onnx/streaming/v4_rnnt_dynamic_raw_decoder.onnx \
+         models/onnx/streaming/v4_rnnt_dynamic_raw_joint.onnx \
+         models/onnx/streaming/v4_rnnt_dynamic_e2e_tokenizer.model \
+         models/onnx/streaming/v4_rnnt_dynamic_raw_tokenizer.model \
+         models/onnx/streaming/v4_rnnt_dynamic.streaming.json \
+         models/onnx/streaming/streaming.json \
+         models/onnx/streaming/v4_rnnt_dynamic.yaml \
+         models/onnx/vad/vad.onnx models/onnx/vad/vad.yaml \
+         models/onnx/golden/mel_filters.f32 models/onnx/golden/window_hann320.f32 \
+         models/onnx/golden/tokenizer_e2e.json models/onnx/golden/tokenizer_raw.json \
+         | sha256sum | cut -d" " -f1)
+PREV=$(cat $STATE_DIR/models.sha256 2>/dev/null || echo "")
+if [ "$MHASH" = "$PREV" ] && [ "${BIVOX_FORCE_MODELS:-0}" != 1 ]; then
+  echo "models UNCHANGED ($MHASH) — skipping models build (v$MODELS_VER stays current)"
+  SKIP_MODELS=1
+else
+  echo "models CHANGED (${PREV:-none} -> $MHASH) — building bivox-models-ru-en_$MODELS_VER"
+  SKIP_MODELS=0
+  echo "$MHASH" > $STATE_DIR/models.sha256
+  echo "$MODELS_VER" > $STATE_DIR/models.ver
+fi
+
+if [ "$SKIP_MODELS" = 0 ]; then
 echo "== models package =="
 M=$BUILD/models-ru-en
 mkdir -p $M/DEBIAN
@@ -202,10 +235,10 @@ X
 
 cat > $M/DEBIAN/control <<X
 Package: bivox-models-ru-en
-Version: $VER
+Version: $MODELS_VER
 Architecture: all
 Maintainer: denis <denis@ryzen>
-Depends: bivox (= $VER)
+Depends: bivox (>= 0.2.6)
 Provides: bivox-models
 Priority: optional
 Section: utils
@@ -216,11 +249,18 @@ Description: BiVox model pack ru-en — GigaAM-v4 RNN-T streaming ONNX + VAD
  (monolingual, other pairs) can coexist under /usr/share/bivox/models.d/.
 X
 
+fi
+echo "$SKIP_MODELS" > $OUT/models.built   # transient build flag (dist/ is gitignored)
+
 echo "== build debs =="
 dpkg-deb --build --root-owner-group $C $OUT/bivox_${VER}_amd64.deb
-dpkg-deb --build --root-owner-group $M $OUT/bivox-models-ru-en_${VER}_all.deb
+if [ "$SKIP_MODELS" = 0 ]; then
+  dpkg-deb --build --root-owner-group $M $OUT/bivox-models-ru-en_${MODELS_VER}_all.deb
+fi
 (cd $OUT && rm -f SHA256SUMS && sha256sum bivox_*.deb bivox-models-*_*.deb > SHA256SUMS)
 ls -la $OUT
 echo "== contents =="
 dpkg-deb -c $OUT/bivox_${VER}_amd64.deb | awk '{print $6}' | head -20
-dpkg-deb -c $OUT/bivox-models-ru-en_${VER}_all.deb | awk '{print $6, $1}' | head -16
+if [ "$SKIP_MODELS" = 0 ]; then
+  dpkg-deb -c $OUT/bivox-models-ru-en_${MODELS_VER}_all.deb | awk '{print $6, $1}' | head -16
+fi
