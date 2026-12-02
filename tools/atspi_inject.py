@@ -111,17 +111,57 @@ def watch_file():
     return os.path.join(base, "focus.json")
 
 
-def read_last_editable(max_age=90.0):
-    """Fresh last-known editable focus target from the persistent watcher."""
+def watch_state(max_age=90.0):
+    """Raw watcher record {last_any, last_editable} filtered by freshness."""
     try:
         with open(watch_file()) as f:
             d = json.load(f)
-        le = d.get("last_editable") or {}
-        if le.get("app") and time.time() - le.get("ts", 0) <= max_age:
-            return le["app"]
     except Exception:
-        pass
-    return ""
+        return {}
+    now = time.time()
+    out = {}
+    for k in ("last_any", "last_editable"):
+        e = d.get(k) or {}
+        if e.get("app") and now - e.get("ts", 0) <= max_age:
+            out[k] = e
+    return out
+
+
+def watch_target(scans=None, max_age=90.0):
+    """Resolve the injection target from live focus EVENTS.
+
+    Returns (app_name, reason, decisive). Empty name + decisive=True means
+    POSITIVE refusal (we KNOW where focus is and it is not injectable) — the
+    caller must NOT fall through to state-scan heuristics, or the stickiness
+    bug returns via the sole-editable path. decisive=False means the watcher
+    has no fresh record at all (watcher dead / fresh boot / no events yet) →
+    legacy fallback chain may run.
+
+    v0.2.8 stickiness fix: the PREVIOUS focus (last_any) wins over the sticky
+    last_editable. Moving from the editor to an app with no editable a11y
+    tree (GNOME Terminal, Nautilus, Electron without a11y…) must NOT keep
+    writing into the abandoned editor — data-safety: text never lands where
+    nobody is looking."""
+    st = watch_state(max_age)
+    if not st:
+        return "", "no fresh focus events", False
+    la = st.get("last_any") or {}
+    le = st.get("last_editable") or {}
+    ed = {m["name"] for m in (scans if scans is not None else scan_apps())
+          if m["has_edit"]}
+    if la.get("app"):
+        # we know where the keyboard focus IS — every outcome is decisive
+        if la["app"] in ed:
+            return la["app"], f"focus event ({la.get('role')})", True
+        if la["app"] == le.get("app"):
+            # same app, transient non-edit widget (headerbar button etc.)
+            return la["app"], "focus event on same app", True
+        return "", (f"focus is on {la['app']!r} ({la.get('role')}) which exposes "
+                    f"no editable a11y tree — refusing to write into stale "
+                    f"{le.get('app')!r}"), True
+    if le.get("app"):
+        return le["app"], "sticky editable (no newer focus event)", True
+    return "", "watcher record empty", False
 
 
 def watch_loop():
@@ -142,9 +182,9 @@ def watch_loop():
             if not app or not app.name:
                 return False
             entry = {"app": app.name, "role": role, "ts": time.time()}
+            state["last_any"] = entry            # the CURRENT focus, any role
             if role in EDIT_ROLES_G:
-                state["last_editable"] = entry   # NOT clobbered by non-edit switches
-            state["last_any"] = entry
+                state["last_editable"] = entry   # sticky memory of last text target
             tmp = path + ".tmp"
             with open(tmp, "w") as f:
                 json.dump(state, f)
@@ -430,14 +470,17 @@ def run(sock, app_spec, anchor, logpath, a_wait=30.0):
     # gain keyboard focus shortly after the session starts), then fall back to
     # the SINGLE app exposing an editable text widget (safe: anchor=end appends)
     if app_spec == "auto":
-        name = read_last_editable()
+        name, why, decisive = watch_target()
         if name:
-            print(f"[inject] auto: watcher target {name!r} (fresh focus event)",
+            print(f"[inject] auto: watcher target {name!r} — {why}", flush=True)
+        else:
+            print(f"[inject] auto: no injection target — {why}", file=sys.stderr,
                   flush=True)
         scans = None
         deadline = time.time() + min(a_wait, 6.0)
         tries = 0
-        while not name and time.time() < deadline and tries < 2:
+        while (not name and not decisive
+               and time.time() < deadline and tries < 2):
             tries += 1
             name = focused_app_name()  # brief event capture + one state scan
             if name:
@@ -571,8 +614,9 @@ def main():
         auto = _active_query() or (cands[0] if len(cands) == 1 else "AMBIGUOUS")
         print(f"resolved auto target: {auto}")
         print(f"shell focus: {shell_focus()}")
-        print(f"watcher file: {read_last_editable() or '(empty/stale)'} "
-              f"@ {watch_file()}")
+        print(f"watcher file @ {watch_file()}: {json.dumps(watch_state(), ensure_ascii=False)}")
+        tn, tw, dec = watch_target(scans)
+        print(f"watcher target: {tn or '(none)'} — {tw} (decisive={dec})")
         return 0
     sys.exit(run(sock, a.app, anchor, a.log, a.wait_sec))
 

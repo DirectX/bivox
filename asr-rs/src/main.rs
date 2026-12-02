@@ -266,6 +266,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         sess = Some((sid.clone(), Stream::new(a.head.clone(), &m)));
                         vad_hist.clear();
                         acc.clear();
+                        pcm.clear();
                         pubx.status("listening", Some(&sid), vec![]);
                     }
                     "stop" => {
@@ -423,6 +424,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_or(false, |(_, s)| s.had_speech && s.silence_since_ms() >= a.endpoint_ms as f64);
             if fire {
                 if let Some((sid, mut s)) = sess.take() {
+                    // python finalize() parity (711cb94): the sub-packet
+                    // remainder in pcm holds the last ~160ms of speech when
+                    // mic reads arrive bursty — without this the last word
+                    // never reaches the decoder and finals truncate
+                    push_leftover(&mut pcm, &mut acc);
                     drain_tail(&mut s, &melb, &mut acc);
                     let _ = s.flush(&mut m);
                     s.debug_tokens();

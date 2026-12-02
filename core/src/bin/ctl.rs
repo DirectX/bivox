@@ -49,10 +49,15 @@ fn doctor() {
         .ok().map(|o| o.status.success()).unwrap_or(false);
     let py_w = Command::new("pgrep").args(["-f", "bivox_asr[.]worker"]).output()
         .ok().map(|o| o.status.success()).unwrap_or(false);
-    println!("worker: {}", match (rust_w, py_w) {
-        (true, _) => "asr-worker (rust) running",
-        (_, true) => "worker (python dev) running",
-        (false, false) => "NO WORKER RUNNING — core cannot transcribe",
+    // bus socket presence separates "loading models" from "dead": the worker
+    // binds it BEFORE publishing, models load ~3s, so a live process with no
+    // socket yet = boot race, not failure
+    let bus_exists = bivox::runtime_dir("bus.sock").exists();
+    println!("worker: {}", match (rust_w, py_w, bus_exists) {
+        (true, _, true) => "asr-worker (rust) running, bus bound",
+        (true, _, false) => "asr-worker (rust) LOADING (models ~3s, bus not yet bound)",
+        (_, true, _) => "worker (python dev) running",
+        (false, false, _) => "NO WORKER RUNNING — core cannot transcribe",
     });
     let out = Command::new("pgrep").args(["-af", "atspi_inject"]).output();
     let line = out.ok().and_then(|o| String::from_utf8(o.stdout).ok())
