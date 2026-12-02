@@ -108,13 +108,47 @@ impl Config {
     }
 }
 
+/// /usr-layout detection: NO dev paths may exist in production binaries.
+/// The repo root is derived from the EXECUTABLE location (or explicit env in
+/// dev launchers), never from a hardcoded absolute path.
+fn exe_dir() -> std::path::PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("/usr/bin"))
+}
+
+fn installed_layout() -> bool {
+    // packaged unit lives under /usr; dev builds run from <repo>/core/target/*
+    exe_dir().starts_with("/usr") || std::path::Path::new("/usr/share/bivox/config.toml").exists()
+}
+
+fn detect_repo() -> String {
+    if let Ok(v) = std::env::var("BIVOX_REPO") {
+        return v;
+    }
+    if installed_layout() {
+        return "/usr/share/bivox".into();
+    }
+    // dev: walk up from the exe to the checkout root (dir holding
+    // tools/atspi_inject.py) — depth-independent, unlike nth(N)
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().take(6) {
+            if anc.join("tools/atspi_inject.py").exists() {
+                return anc.to_string_lossy().to_string();
+            }
+        }
+    }
+    std::env::current_dir().map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".into())
+}
+
 fn parse_args() -> Args {
     let mut a = Args {
         spawn: true,
-        python: std::env::var("BIVOX_PYTHON")
-            .unwrap_or_else(|_| "/home/denis/miniconda3/envs/bivox/bin/python".into()),
-        repo: std::env::var("BIVOX_REPO")
-            .unwrap_or_else(|_| "/home/denis/projects/ai/bivox".into()),
+        // resolved after config load below: env BIVOX_PYTHON > --python >
+        // config worker.python > /usr/bin/python3 (dev conda path lives in the
+        // dev config.toml, NEVER baked into the binary)
+        python: String::new(),
+        repo: detect_repo(),
         worker_extra: vec![],
         release_delay_ms: 0,
         config_path: "/nonexistent".into(),
@@ -157,6 +191,15 @@ fn parse_args() -> Args {
             other => eprintln!("[core] ignoring arg {other}"),
         }
         i += 1;
+    }
+    // python resolution: env > CLI > config > system
+    if a.python.is_empty() {
+        if let Ok(v) = std::env::var("BIVOX_PYTHON") {
+            a.python = v;
+        }
+    }
+    if a.python.is_empty() {
+        a.python = a.config.str_or("worker.python", "/usr/bin/python3");
     }
     if a.release_delay_ms == 0 {
         a.release_delay_ms = std::env::var("BIVOX_RELEASE_DELAY_MS")
@@ -290,12 +333,21 @@ fn scan_models(args: &Args) -> Vec<ModelInfo> {
             }
         }
     }
+    // keep only packs whose ONNX graphs are ACTUALLY unpacked: a half-installed
+    // bivox-models deb leaves the manifest but not the dir — that must read as
+    // "models missing" (red tray + apt hint), never fall through to a dev path
+    out.retain(|m| std::path::Path::new(&m.dir).join("onnx/streaming").exists());
     if out.is_empty() {
-        out.push(ModelInfo {
-            slug: "dev".into(),
-            name: "GigaAM-v4 RU/EN (dev repo)".into(),
-            dir: format!("{}/models", args.repo),
-        });
+        // dev-mode convenience ONLY when running from a repo checkout that
+        // really has ./models/onnx/streaming (auto-detected, no literals)
+        let dev = format!("{}/models", args.repo);
+        if std::path::Path::new(&dev).join("onnx/streaming").exists() {
+            out.push(ModelInfo {
+                slug: "dev".into(),
+                name: "GigaAM-v4 RU/EN (dev repo)".into(),
+                dir: dev,
+            });
+        }
     }
     out
 }
@@ -319,7 +371,7 @@ fn active_slug(args: &Args, packs: &[ModelInfo]) -> String {
             return "config".into();
         }
     }
-    packs[0].slug.clone()
+    packs.first().map(|m| m.slug.clone()).unwrap_or_default()
 }
 
 /// GNOME gates the AT-SPI bridge behind this gsetting at APP STARTUP; a clean
@@ -350,10 +402,13 @@ fn models_path(args: &Args) -> std::path::PathBuf {
         }
     }
     let packs = scan_models(args);
+    if packs.is_empty() {
+        return PathBuf::new(); // no valid packs — models_ready() false, red tray
+    }
     let act = active_slug(args, &packs);
     match packs.iter().find(|m| m.slug == act) {
         Some(m) => PathBuf::from(&m.dir),
-        None => PathBuf::from(format!("{}/models", args.repo)),
+        None => PathBuf::from(&packs[0].dir),
     }
 }
 
@@ -378,8 +433,10 @@ fn models_ready(args: &Args) -> bool {
 fn worker_extra_args(args: &Args) -> Vec<String> {
     let mut extra = args.worker_extra.clone();
     let mp = models_path(args);
-    extra.push("--models".into());
-    extra.push(mp.to_string_lossy().to_string());
+    if !mp.as_os_str().is_empty() {
+        extra.push("--models".into());
+        extra.push(mp.to_string_lossy().to_string());
+    }
     extra
 }
 
@@ -791,14 +848,33 @@ impl Daemon {
         false
     }
 
+    fn worker_bin(&self) -> String {
+        // "core.worker_binary" empty/unset => <repo>/asr-rs/target/release/asr-worker
+        self.args.config.get("core.worker_binary")
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("{}/asr-rs/target/release/asr-worker", self.args.repo))
+    }
+
     fn start_worker(&mut self) {
         let runs = self.runs_dir();
         let backend = self.args.config.str_or("core.worker_backend", "python");
+        // no valid model packs => spawning is a guaranteed crash-loop; stay
+        // red with the apt hint and let the 30s slow-retry re-check manifests
+        if models_path(&self.args).as_os_str().is_empty() {
+            self.ready = false;
+            self.st = St::WorkerDown;
+            self.last_worker_error =
+                Some("no unpacked model packs — sudo apt install bivox-models-ru-en".into());
+            self.slow_retry_at = Some(Instant::now() + Duration::from_secs(30));
+            self.note("models missing — worker NOT spawned (slow retry 30s)");
+            self.refresh_tray();
+            return;
+        }
+        self.ready = models_ready(&self.args);
         let extra = worker_extra_args(&self.args);
         if backend == "rust" {
-            let bin = self.args.config.str_or(
-                "core.worker_binary",
-                &format!("{}/asr-rs/target/release/asr-worker", self.args.repo));
+            let bin = self.worker_bin();
             self.sup.start_cmd(&bin, &extra, &runs, "worker");
             self.note(&format!("worker spawned (rust: {bin})"));
         } else {
@@ -932,9 +1008,9 @@ fn main() -> ExitCode {
         let backend = args.config.str_or("core.worker_backend", "python");
         let extra0 = worker_extra_args(&args);
         if backend == "rust" {
-            let bin = args.config.str_or(
-                "core.worker_binary",
-                &format!("{}/asr-rs/target/release/asr-worker", args.repo));
+            let bin = args.config.get("core.worker_binary")
+                .filter(|v| !v.is_empty()).cloned()
+                .unwrap_or_else(|| format!("{}/asr-rs/target/release/asr-worker", args.repo));
             println!("[core] boot worker: {bin} args {extra0:?} (models: {})",
                      models_path(&args).display());
             sup.start_cmd(&bin, &extra0, &runs0, "worker");

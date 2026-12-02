@@ -12,6 +12,7 @@ worker_backend = "python"     # dev default; packaged config uses "rust" + model
 worker_binary = ""            # empty = <repo>/asr-rs/target/release/asr-worker
 
 [worker]
+python = "/home/denis/miniconda3/envs/bivox/bin/python"   # dev torch worker (packaged config uses rust backend)
 models_dir = ""  # empty = BIVOX_MODELS_DIR env or /usr/share/bivox/models
 device = "cuda:0"           # or "cpu"
 ctx_ms = 320                # 160 | 320 | 640 (future context)

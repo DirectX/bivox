@@ -39,6 +39,48 @@ fn arg<T: std::str::FromStr, I: Iterator<Item = String>>(it: &mut I, d: T) -> T 
     it.next().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
 
+/// Resolve the models dir WITHOUT any baked-in absolute dev path:
+/// 1. BIVOX_MODELS_DIR env, 2. installed manifests (/usr/share/bivox/models.d,
+/// first pack actually unpacked), 3. dev checkout: ./models next to CWD,
+/// 4. empty -> caller fails with an actionable message.
+fn default_models() -> PathBuf {
+    if let Ok(v) = std::env::var("BIVOX_MODELS_DIR") {
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    let md = std::path::Path::new("/usr/share/bivox/models.d");
+    if let Ok(rd) = std::fs::read_dir(md) {
+        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            if f.extension().map(|x| x == "toml").unwrap_or(false) {
+                if let Ok(text) = std::fs::read_to_string(&f) {
+                    for line in text.lines() {
+                        if let Some((k, v)) = line.split_once('=') {
+                            if k.trim() == "dir" {
+                                let d = v.trim().trim_matches('"');
+                                if !d.is_empty()
+                                    && std::path::Path::new(d).join("onnx/streaming").exists()
+                                {
+                                    return PathBuf::from(d);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let dev = cwd.join("models");
+        if dev.join("onnx/streaming").exists() {
+            return dev;
+        }
+    }
+    PathBuf::new()
+}
+
 fn parse() -> Args {
     let envn = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     let mut a = Args {
@@ -53,9 +95,7 @@ fn parse() -> Args {
         vad_thresh_lo: 0.35,
         vad_win_s: 2.0,
         out: None,
-        models: std::env::var("BIVOX_MODELS_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/home/denis/projects/ai/bivox/models")),
+        models: default_models(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -163,12 +203,18 @@ fn test_mel(md: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let md0 = std::env::var("BIVOX_MODELS_DIR")
-        .unwrap_or_else(|_| "/home/denis/projects/ai/bivox/models".into());
+    let a0 = parse();
+    let md0 = if a0.models.as_os_str().is_empty() {
+        eprintln!("[worker-rs] no model packs found: install bivox-models-ru-en, \
+                  or set BIVOX_MODELS_DIR / pass --models (checked /usr/share/bivox/models.d and ./models)");
+        std::process::exit(4);
+    } else {
+        a0.models.to_string_lossy().to_string()
+    };
     if std::env::args().any(|x| x == "--test-mel") {
         return test_mel(&md0);
     }
-    let a = parse();
+    let a = a0;
     let t_boot = Instant::now();
     let md = a.models.to_str().unwrap().to_string();
     let mut m = Model::load(&md, a.ctx)?;

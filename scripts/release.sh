@@ -30,6 +30,11 @@ TAG="v$VER"
 OWNER=DirectX; SLUG=bivox
 DL="https://github.com/$OWNER/$SLUG/releases/download"
 
+echo "== 0. production-hygiene guards (D-023) =="
+python3 tools/no_dev_paths_test.py
+python3 tools/refusal_test.py
+echo "guards PASS"
+
 echo "== 1. build packages =="
 if [ "$FORCE" = 1 ]; then export BIVOX_FORCE_MODELS=1; fi
 BIVOX_VERSION=$VER bash scripts/build_deb.sh
