@@ -65,8 +65,10 @@ fn doctor() {
         .map(|s| s.lines().next().unwrap_or("").chars().take(90).collect::<String>())
         .unwrap_or_else(|| "NOT RUNNING (spawns on first session)".into());
     println!("patcher: {line}");
-    // 4) model packs
-    let rd = std::fs::read_dir("/usr/share/bivox/models.d");
+    // 4) model packs (BIVOX_MANIFEST_DIR honored for tests)
+    let mdir = std::env::var("BIVOX_MANIFEST_DIR")
+        .unwrap_or_else(|_| "/usr/share/bivox/models.d".into());
+    let rd = std::fs::read_dir(&mdir);
     match rd {
         Ok(rd) => {
             let mans: Vec<_> = rd.flatten().filter(|e| e.path().extension().map(|x| x == "toml").unwrap_or(false)).collect();
@@ -84,9 +86,28 @@ fn doctor() {
                     && std::path::Path::new(&dir).join("onnx/streaming").exists();
                 println!("model pack: {} -> {} {}", m.path().display(), dir,
                          if ok { "ON DISK ✓" } else { "NOT UNPACKED ✗" });
+                if !ok {
+                    // manifest survived but its dir is gone: the models package
+                    // is half-installed. Print the EXACT repair command, with
+                    // the hosted URL baked into the code package at build time.
+                    let url_path = std::env::var("BIVOX_MODELS_URL_FILE").unwrap_or_else(
+                        |_| "/usr/share/bivox/models.url".into());
+                    let url = std::fs::read_to_string(&url_path)
+                        .unwrap_or_default().trim().to_string();
+                    println!("  \u{26a0} models pack half-installed — repair:");
+                    let name = url.rsplit('/').next().unwrap_or("");
+                    if !name.is_empty() {
+                        println!("     wget {url}");
+                        println!("     sudo apt install --reinstall ./{name}");
+                    } else {
+                        println!("     sudo apt install --reinstall bivox-models-ru-en");
+                        println!("     (no URL on disk — check the GitHub release that");
+                        println!("      shipped bivox-models-ru-en_*.deb)");
+                    }
+                }
             }
         }
-        Err(_) => println!("model packs: /usr/share/bivox/models.d absent"),
+        Err(_) => println!("model packs: {mdir} absent"),
     }
     // 5) core status via socket if alive; v0.2.3+ status carries the
     // authoritative runs dir (where logs actually land) — trust it first

@@ -40,16 +40,22 @@ shipped. You were right to demand it fixed at the root.
   produced an EMPTY spawn path — now properly derives
   `<repo>/asr-rs/target/release/asr-worker`.
 
-## Your nuc box — one command
-Your models pack is broken (manifest present, dir not unpacked). Reinstall it:
+## Your nuc box — repair
+Your models pack is broken (manifest present, dir not unpacked). Install BOTH
+packages in ONE apt call — apt resolves the order automatically
+(`bivox-models-ru-en` Depends `bivox`, so code is configured first):
 
 ```bash
-sudo apt install --reinstall ./bivox-models-ru-en_0.2.7_all.deb
-# or from the release:
-wget https://github.com/DirectX/bivox/releases/download/v0.2.9/bivox-models-ru-en_0.2.7_all.deb  # (linked in v0.2.9 notes)
-sudo apt install ./bivox-models-ru-en_0.2.7_all.deb
-sudo apt install ./bivox_0.2.10_amd64.deb
+# download the two debs (code from this release; models linked from v0.2.9/v0.2.10 notes)
+wget https://github.com/DirectX/bivox/releases/download/v0.2.10/bivox_0.2.10_amd64.deb
+wget https://github.com/DirectX/bivox/releases/download/v0.2.9/bivox-models-ru-en_0.2.7_all.deb
+sudo apt install ./bivox_0.2.10_amd64.deb ./bivox-models-ru-en_0.2.7_all.deb
 ```
+
+If dpkg already considers the models package "installed" (half-broken), force a
+re-extract: `sudo apt install --reinstall ./bivox-models-ru-en_0.2.7_all.deb`
+(bivox must already be configured — it is, since models Depends on it).
+Never install models before bivox on a clean machine: the dependency forbids it.
 
 After that, `bivox-ctl doctor` must show `model pack: … -> … ON DISK ✓`,
 `worker: asr-worker (rust) running, bus bound`, and the tray goes blue

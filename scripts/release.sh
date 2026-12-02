@@ -121,6 +121,16 @@ else
     --notes-file "$NOTES" \
     "${ASSETS[@]}"
 
+  # record where THIS models version is hosted (git-tracked; shipped code pkgs
+  # embed it so doctor prints the exact repair URL)
+  if [ "$SKIP" = 0 ]; then
+    echo "$MODELS_URL" > packaging/models.url
+    git add packaging/models.url
+    git -c user.name=denis -c user.email=denis@localhost commit -q \
+      -m "chore(packaging): models $MODELS_VER hosted at $TAG" || true
+    git push origin main 2>&1 | tail -1
+  fi
+
   echo "== done =="
   echo "https://github.com/$OWNER/$SLUG/releases/tag/$TAG"
   [ "$SKIP" = 1 ] && echo "models (unchanged, served from): $MODELS_URL" || true

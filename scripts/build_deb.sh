@@ -31,6 +31,7 @@ install -m755 core/target/release/bivox-hotkey     $C/usr/bin/
 install -m755 asr-rs/target/release/asr-worker     $C/usr/bin/bivox-asr-worker
 install -m644 LICENSE $C/usr/share/doc/bivox/copyright 2>/dev/null || echo "MIT" > $C/usr/share/doc/bivox/copyright
 install -m644 tools/atspi_inject.py $C/usr/share/bivox/atspi_inject.py
+[ -f packaging/models.url ] && install -m644 packaging/models.url $C/usr/share/bivox/models.url || true
 
 cat > $C/usr/share/bivox/config.toml <<'X'
 # BiVox system config (edit and restart: systemctl --user restart bivox-core)

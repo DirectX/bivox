@@ -35,6 +35,19 @@ def check(ok: bool, name: str, detail=""):
     print(f"{'PASS' if ok else 'FAIL'}: {name} {detail}")
 
 
+def dev_python() -> str:
+    """worker.python from the dev config.toml — D-023: nothing but the
+    config file may carry machine-specific paths, tests included."""
+    for line in (ROOT / "config.toml").read_text().splitlines():
+        k, _, v = line.partition("=")
+        if k.strip() == "python":
+            return v.split("#")[0].strip().strip('"')
+    return "/usr/bin/python3"
+
+
+DEV_PY = dev_python()
+
+
 def ctl(op: str, mode=None, timeout=3.0) -> dict:
     args = [str(BIN / "bivox-ctl"), op] + ([mode] if mode else [])
     out = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
@@ -79,7 +92,7 @@ def main():
     (RUNS / "commits.jsonl").unlink(missing_ok=True)
 
     # ---------------- G: demo loop, live text + endpoint commits -----------
-    core = subprocess.Popen([str(BIN / "bivox-core"), "--worker-extra",
+    core = subprocess.Popen([str(BIN / "bivox-core"), "--python", DEV_PY, "--worker-extra",
                              "--wav", "samples/mixed_tail_silence.wav",
                              "--speed", "1", "--auto-ctl", "--exit-after", "12", "--endpoint-ms", "2000"],
                             cwd=ROOT, stdout=LOG, stderr=subprocess.STDOUT,
@@ -143,7 +156,7 @@ def main():
         kill_all()
 
     # ---------------- H: no-spawn, no worker ------------------------------
-    core = subprocess.Popen([str(BIN / "bivox-core"), "--no-spawn"],
+    core = subprocess.Popen([str(BIN / "bivox-core"), "--python", DEV_PY, "--no-spawn"],
                             cwd=ROOT, stdout=LOG, stderr=subprocess.STDOUT,
             env=ENV)
     try:
