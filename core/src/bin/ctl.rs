@@ -88,17 +88,33 @@ fn doctor() {
                          if ok { "ON DISK ✓" } else { "NOT UNPACKED ✗" });
                 if !ok {
                     // manifest survived but its dir is gone: the models package
-                    // is half-installed. Print the EXACT repair command, with
-                    // the hosted URL baked into the code package at build time.
+                    // is half-installed — usually a truncated 499 MB download or
+                    // a full disk mid-extract. Diagnose space, then repair via
+                    // dpkg (always re-extracts; apt solver may say "already
+                    // newest" while files are missing).
                     let url_path = std::env::var("BIVOX_MODELS_URL_FILE").unwrap_or_else(
                         |_| "/usr/share/bivox/models.url".into());
                     let url = std::fs::read_to_string(&url_path)
                         .unwrap_or_default().trim().to_string();
                     println!("  \u{26a0} models pack half-installed — repair:");
+                    let df = Command::new("df").args(["-h", "/usr/share"]).output();
+                    if let Ok(o) = df {
+                        let line = String::from_utf8_lossy(&o.stdout);
+                        if let Some(avail) = line.lines().nth(1)
+                            .and_then(|l| l.split_whitespace().nth(3)) {
+                            println!("     disk free at /usr/share: {avail} (need ~1 GB)");
+                        }
+                    }
                     let name = url.rsplit('/').next().unwrap_or("");
                     if !name.is_empty() {
-                        println!("     wget {url}");
-                        println!("     sudo apt install --reinstall ./{name}");
+                        println!("     wget -c {url}");
+                        // -c reads the data archive: a truncated 499 MB download fails here
+                        println!("     dpkg-deb -c ./{name} >/dev/null || echo CORRUPT-DOWNLOAD");
+                        // dpkg (not apt) ALWAYS re-extracts files; apt may report
+                        // "already newest version" while the dir is missing
+                        println!("     sudo dpkg -i ./{name}");
+                        println!("     sudo apt install -f -y");
+                        println!("     systemctl --user restart bivox-core bivox-hotkey");
                     } else {
                         println!("     sudo apt install --reinstall bivox-models-ru-en");
                         println!("     (no URL on disk — check the GitHub release that");
