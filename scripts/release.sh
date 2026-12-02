@@ -106,8 +106,11 @@ else
   git push origin "$TAG" -f
 
   echo "== 5. create GitHub Release =="
-  ASSETS=("$CODE_DEB" dist/SHA256SUMS)
+  ASSETS=("$CODE_DEB")
   [ "$SKIP" = 0 ] && ASSETS+=("$MODELS_DEB")
+  # SHA256SUMS must cover EXACTLY this release's assets (dist/ holds old debs)
+  (cd dist && sha256sum $(basename "${ASSETS[@]}") > SHA256SUMS)
+  ASSETS+=(dist/SHA256SUMS)
   gh release create "$TAG" --repo $OWNER/$SLUG \
     --title "BiVox $TAG — engine update" \
     --notes-file "$NOTES" \
