@@ -71,7 +71,20 @@ fn doctor() {
         Ok(rd) => {
             let mans: Vec<_> = rd.flatten().filter(|e| e.path().extension().map(|x| x == "toml").unwrap_or(false)).collect();
             if mans.is_empty() { println!("model packs: NONE — install bivox-models-ru-en"); }
-            for m in mans { println!("model pack: {}", m.path().display()); }
+            for m in mans {
+                // verify the dir the manifest POINTS TO is actually unpacked —
+                // distinguishes "models installed, core boot-raced (v0.2.9
+                // slow-retry heals)" from "models missing"
+                let text = std::fs::read_to_string(m.path()).unwrap_or_default();
+                let dir = text.lines().find_map(|l| l.split_once('=')
+                    .filter(|(k, _)| k.trim() == "dir")
+                    .map(|(_, v)| v.trim().trim_matches('"').to_string()))
+                    .unwrap_or_default();
+                let ok = !dir.is_empty()
+                    && std::path::Path::new(&dir).join("onnx/streaming").exists();
+                println!("model pack: {} -> {} {}", m.path().display(), dir,
+                         if ok { "ON DISK ✓" } else { "NOT UNPACKED ✗" });
+            }
         }
         Err(_) => println!("model packs: /usr/share/bivox/models.d absent"),
     }
@@ -86,6 +99,13 @@ fn doctor() {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                 if let Some(r) = v["state"]["runs"].as_str() {
                     status_runs = Some(std::path::PathBuf::from(r));
+                }
+                let st = &v["state"];
+                if st["slow_retry"].as_bool() == Some(true) {
+                    println!("  core: CRASH-LOOP degraded — slow retry every 30s;");
+                    println!("  core: models_path = {} | last error: {}",
+                        st["models_path"].as_str().unwrap_or("?"),
+                        st["worker_error"].as_str().unwrap_or("(see worker.out)"));
                 }
             }
         }

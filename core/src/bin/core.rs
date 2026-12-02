@@ -357,6 +357,17 @@ fn models_path(args: &Args) -> std::path::PathBuf {
     }
 }
 
+/// last Error-ish line from worker.out (after the newest spawn separator)
+fn tail_worker_error(runs: &std::path::Path) -> Option<String> {
+    let all = std::fs::read_to_string(runs.join("worker.out")).ok()?;
+    let last = match all.rfind("\n=== ") {
+        Some(i) => &all[i + 1..],
+        None => all.as_str(),
+    };
+    last.lines().rev().find(|l| l.to_lowercase().contains("error")
+        || l.to_lowercase().contains("panic")).map(|l| l.trim().chars().take(120).collect())
+}
+
 fn models_ready(args: &Args) -> bool {
     models_path(args).join("onnx/streaming").exists()
 }
@@ -405,6 +416,11 @@ struct Daemon {
     release_ok: bool,
     ended_at: Option<Instant>,
     restart_pending: Option<Instant>,
+    // v0.2.9: budget exhaustion is NOT terminal. Degrade to a slow retry
+    // (every 30 s) that re-reads manifests + ready before each attempt, so
+    // repairing bivox-models-ru-en after boot heals WITHOUT a manual restart.
+    slow_retry_at: Option<Instant>,
+    last_worker_error: Option<String>,
     started_at: Option<Instant>,
     ev_rx: Receiver<InMsg>,
     ops_rx: Receiver<CtrlReq>,
@@ -553,6 +569,9 @@ impl Daemon {
         let color = icon_color(self.st, self.release_ok, self.ready);
         let tip = if !self.ready && matches!(self.st, St::Idle | St::WorkerDown) {
             "BiVox — ⛔ models missing: sudo apt install bivox-models-ru-en".to_string()
+        } else if self.st == St::WorkerDown && self.slow_retry_at.is_some() {
+            let e = self.last_worker_error.as_deref().unwrap_or("see worker.out");
+            format!("BiVox — ⛔ worker crashing ({}), retrying every 30s", e)
         } else {
             match (self.st, self.release_ok) {
                 (St::Speaking, true) => "BiVox — recording · you can release now".into(),
@@ -582,12 +601,18 @@ impl Daemon {
             "watcher": if self.watch_sup.child.is_some() { "running" } else { "stopped" },
             "a11y_bridge": if self.a11y { "healthy" } else { "healed-at-boot" },
             "runs": self.runs_dir().to_string_lossy().to_string(),
+            "models_path": models_path(&self.args).to_string_lossy().to_string(),
+            "slow_retry": self.slow_retry_at.is_some(),
+            "worker_error": self.last_worker_error,
         });
     }
 
     fn on_ev(&mut self, ev: InMsg) {
         match ev {
             InMsg::Connected(true) => {
+                self.slow_retry_at = None;
+                self.last_worker_error = None;
+                self.sup.restarts = 0;
                 if self.st == St::WorkerDown {
                     self.st = St::Idle;
                     self.note("worker bus connected");
@@ -825,7 +850,9 @@ impl Daemon {
                 if self.sup.restarts < 3 {
                     self.restart_pending = Some(Instant::now() + Duration::from_secs(1));
                 } else {
-                    self.note("worker restart budget exhausted (3/min)");
+                    self.last_worker_error = tail_worker_error(&self.runs_dir());
+                    self.note("worker restart budget exhausted — slow retry every 30s");
+                    self.slow_retry_at = Some(Instant::now() + Duration::from_secs(30));
                 }
             }
             self.refresh_tray();
@@ -836,6 +863,21 @@ impl Daemon {
                 self.start_worker();
                 self.started_at = Some(Instant::now());
                 self.note("worker restarted");
+            }
+        }
+        if let Some(at) = self.slow_retry_at {
+            if Instant::now() >= at {
+                // re-read model packs: repair (apt install models) heals here
+                let was_ready = self.ready;
+                self.ready = models_ready(&self.args);
+                if self.ready && !was_ready {
+                    self.note("model packs appeared since boot — budget reset");
+                    self.sup.restarts = 0;
+                }
+                self.slow_retry_at = Some(Instant::now() + Duration::from_secs(30));
+                self.start_worker();
+                self.started_at = Some(Instant::now());
+                self.note("worker slow-retry spawned");
             }
         }
         self.refresh_tray();
@@ -965,6 +1007,8 @@ fn main() -> ExitCode {
         release_ok: false,
         ended_at: None,
         restart_pending: None,
+        slow_retry_at: None,
+        last_worker_error: None,
         started_at,
         ev_rx,
         ops_rx,

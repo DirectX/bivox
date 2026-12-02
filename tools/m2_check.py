@@ -19,7 +19,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "core/target/debug"
+# isolate the test runtime: the systemd bivox-core.service respawns within 2s
+# and would race this test for the shared /run/user/UID/bivox sockets
+RT = Path("/tmp/bivox-m2-runtime")
+# sockets isolated in RT; core (no --config) logs/commits to <repo>/runs
 RUNS = ROOT / "runs"
+ENV = dict(os.environ, BIVOX_RUNTIME=str(RT), BIVOX_SOCK=str(RT / "bus.sock"))
+RT.mkdir(parents=True, exist_ok=True)
 results: list[tuple[bool, str]] = []
 LOG = (RUNS / "m2_core.log").open("w")
 
@@ -31,7 +37,8 @@ def check(ok: bool, name: str, detail=""):
 
 def ctl(op: str, mode=None, timeout=3.0) -> dict:
     args = [str(BIN / "bivox-ctl"), op] + ([mode] if mode else [])
-    out = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    out = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                         env=ENV)
     return json.loads(out.stdout.strip() or "{}")
 
 
@@ -47,8 +54,14 @@ def wait_state(want: str, timeout: float, every=0.2) -> dict:
 
 
 def kill_all():
+    # systemd bivox-core.service respawns within 2s and races the test core
+    # for sockets/workers (silent flake source) — stop units for the test
+    # window; main() restores them in its final finally block
+    subprocess.run(["systemctl", "--user", "stop",
+                    "bivox-core", "bivox-hotkey"], capture_output=True)
     subprocess.run(["pkill", "-x", "bivox-core"], capture_output=True)
     subprocess.run(["pkill", "-f", "[b]ivox_asr.worker"], capture_output=True)
+    subprocess.run(["pkill", "-f", "[b]ivox-asr-worke"], capture_output=True)
     time.sleep(0.4)
 
 
@@ -60,6 +73,7 @@ def commits() -> list[dict]:
 
 
 def main():
+    RT.mkdir(parents=True, exist_ok=True)
     RUNS.mkdir(exist_ok=True)
     kill_all()
     (RUNS / "commits.jsonl").unlink(missing_ok=True)
@@ -67,9 +81,9 @@ def main():
     # ---------------- G: demo loop, live text + endpoint commits -----------
     core = subprocess.Popen([str(BIN / "bivox-core"), "--worker-extra",
                              "--wav", "samples/mixed_tail_silence.wav",
-                             "--speed", "1", "--auto-ctl", "--exit-after", "0.8", "--endpoint-ms", "2000"],
+                             "--speed", "1", "--auto-ctl", "--exit-after", "12", "--endpoint-ms", "2000"],
                             cwd=ROOT, stdout=LOG, stderr=subprocess.STDOUT,
-                            env=dict(os.environ))
+                            env=ENV)
     try:
         # first endpoint commit at ~ (19/2 + 0.5 + model load ~8) / 1.5 slack
         # collect commits: endpointing may split long audio at natural pauses
@@ -89,7 +103,7 @@ def main():
             check(any(c >= "\u0410" and c <= "\u044f" for c in union) and
                   "Quilter" in union, "G: ru+en text committed across session",
                   repr(union[:70]))
-        st = wait_state("idle", 8)
+        st = wait_state("idle", 14)
         # wire labels: idle/listening/transcribing/committed — accept any
         # post-session cycle state (looped fixture re-arms instantly; catching
         # bare "idle" was a timing lottery)
@@ -131,7 +145,7 @@ def main():
     # ---------------- H: no-spawn, no worker ------------------------------
     core = subprocess.Popen([str(BIN / "bivox-core"), "--no-spawn"],
                             cwd=ROOT, stdout=LOG, stderr=subprocess.STDOUT,
-            env=dict(os.environ))
+            env=ENV)
     try:
         time.sleep(1.5)
         ctl("start", "auto")
@@ -145,6 +159,7 @@ def main():
         except subprocess.TimeoutExpired:
             core.kill()
         kill_all()
+        restore_services()
 
     n = sum(1 for ok, _ in results if ok)
     print(f"\n=== M2 check: {n}/{len(results)} PASS ===")
@@ -152,6 +167,11 @@ def main():
         if not ok:
             print("  FAILED:", r)
     sys.exit(0 if n == len(results) else 1)
+
+
+def restore_services():
+    subprocess.run(["systemctl", "--user", "restart",
+                    "bivox-core", "bivox-hotkey"], capture_output=True)
 
 
 if __name__ == "__main__":
