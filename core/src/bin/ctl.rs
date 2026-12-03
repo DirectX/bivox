@@ -15,7 +15,7 @@ fn doctor() {
     let gv = g.ok().and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string()).unwrap_or_else(|| "?".into());
     println!("toolkit-accessibility: {gv}{}", if gv != "true" {
-        "   <- MUST be true; restart bivox-core (it self-heals) and RESTART EDITORS"
+        "   <- MUST be true; restart bivox-core bivox-hotkey (core self-heals) and RESTART EDITORS"
     } else { "" });
     // 2) apps visible on the a11y bus
     let probe = Command::new("/usr/bin/python3")
@@ -96,7 +96,7 @@ fn doctor() {
                     println!("  \u{26a0} manifest exists but this user cannot read it");
                     println!("     (v0.2.11/0.2.7 debs shipped it mode 600 — root-only)");
                     println!("     repair: sudo chmod 644 {}", m.path().display());
-                    println!("     then:  systemctl --user restart bivox-core");
+                    println!("     then:  systemctl --user restart bivox-core bivox-hotkey");
                     println!("     (or upgrade: bivox_0.2.13+ ships models-ru-en 0.2.8 with fixed modes)");
                 } else if !ok {
                     println!("model pack: {} -> {} NOT UNPACKED ✗", m.path().display(), dir);

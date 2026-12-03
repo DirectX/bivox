@@ -34,7 +34,7 @@ install -m644 tools/atspi_inject.py $C/usr/share/bivox/atspi_inject.py
 [ -f packaging/models.url ] && install -m644 packaging/models.url $C/usr/share/bivox/models.url || true
 
 cat > $C/usr/share/bivox/config.toml <<'X'
-# BiVox system config (edit and restart: systemctl --user restart bivox-core)
+# BiVox system config (edit and restart: systemctl --user restart bivox-core bivox-hotkey)
 [core]
 ptt_mode = "auto"            # "auto" | "hold"
 ptt_hotkey = "right-alt"

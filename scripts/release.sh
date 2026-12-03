@@ -97,6 +97,8 @@ if ! grep -q "<!-- bivox-install-matrix -->" "$NOTES"; then
   if [ "$SKIP" != 1 ]; then
     echo "sudo apt install ./bivox-models-ru-en_${MODELS_VER}_all.deb"
   fi
+  echo "systemctl --user daemon-reload"
+  echo "systemctl --user restart bivox-core bivox-hotkey"
   echo "\`\`\`"
 } >> "$NOTES"
 fi

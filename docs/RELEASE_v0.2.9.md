@@ -8,7 +8,7 @@ manifest visible to doctor) — but the tray stayed **red forever**, and
 1. **Terminal budget.** 3 fast crashes → core NEVER respawns again. The budget
    exists to stop tight crash-loops, but it turned every transient failure
    (boot with models missing/broken) into a permanent dead state requiring a
-   manual `systemctl --user restart bivox-core`.
+   manual `systemctl --user restart bivox-core bivox-hotkey`.
 2. **Ready computed once at boot.** Your sequence: code 0.2.8 installed →
    core booted while models were still broken (0.2.6's hard dep) → manifest
    scan empty → dev-fallback path → worker `NoSuchFile` ×3 → budget dead.

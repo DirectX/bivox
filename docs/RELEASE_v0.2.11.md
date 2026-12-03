@@ -28,7 +28,7 @@ Depends on code). Corrected below and in the notes.
 ```bash
 wget https://github.com/DirectX/bivox/releases/download/v0.2.8/bivox-models-ru-en_0.2.7_all.deb
 sudo apt install --reinstall ./bivox-models-ru-en_0.2.7_all.deb
-systemctl --user restart bivox-core
+systemctl --user restart bivox-core bivox-hotkey
 bivox-ctl doctor   # expect: model pack … ON DISK ✓, worker running, bus bound
 ```
 

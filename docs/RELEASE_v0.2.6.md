@@ -45,7 +45,7 @@ Set in `/usr/share/bivox/config.toml`:
 ```toml
 autostart_patcher = "gnome-text-editor"
 ```
-then `systemctl --user restart bivox-core`. Dictation will append into the
+then `systemctl --user restart bivox-core bivox-hotkey`. Dictation will append into the
 focused gnome-text-editor window regardless of focus detection. (Other apps:
 put their a11y name — see `bivox-ctl doctor` / `--probe` output.)
 

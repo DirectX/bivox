@@ -19,7 +19,7 @@ because the file could not be read). Reproduced locally: extract the deb under
 
 ```bash
 sudo chmod 644 /usr/share/bivox/models.d/ru-en.toml
-systemctl --user restart bivox-core
+systemctl --user restart bivox-core bivox-hotkey
 ```
 
 That's it — the models were already there.

@@ -54,7 +54,7 @@ Code-only release per D-022 (models unchanged, v0.2.8 — URL embedded in deb).
 
 ```bash
 sudo apt install ./bivox_0.2.14_amd64.deb
-systemctl --user restart bivox-core
+systemctl --user restart bivox-core bivox-hotkey
 ```
 
 The injector ships inside the deb — no models reinstall needed.
