@@ -337,9 +337,10 @@ fn scan_models(args: &Args) -> Vec<ModelInfo> {
     // bivox-models deb leaves the manifest but not the dir — that must read as
     // "models missing" (red tray + apt hint), never fall through to a dev path
     out.retain(|m| std::path::Path::new(&m.dir).join("onnx/streaming").exists());
-    if out.is_empty() {
-        // dev-mode convenience ONLY when running from a repo checkout that
-        // really has ./models/onnx/streaming (auto-detected, no literals)
+    if out.is_empty() && !std::path::Path::new("/usr/share/bivox/models.d").exists() {
+        // dev-mode convenience ONLY on a machine with NO installed manifests
+        // at all (repo checkout); NEVER when manifests exist but are
+        // unreadable/unpacked — that must surface as an actionable error
         let dev = format!("{}/models", args.repo);
         if std::path::Path::new(&dev).join("onnx/streaming").exists() {
             out.push(ModelInfo {
@@ -350,6 +351,39 @@ fn scan_models(args: &Args) -> Vec<ModelInfo> {
         }
     }
     out
+}
+
+/// Human-readable reason WHY no pack resolved (v0.2.13): the nuc incident —
+//  manifests present but mode-600 → core user cannot read them → the old code
+//  treated that as "no models" and printed a WRONG apt hint.
+fn models_absence_reason(args: &Args) -> String {
+    let dir = manifest_dir();
+    match std::fs::read_dir(&dir) {
+        Ok(rd) => {
+            let tomls: Vec<_> = rd.flatten().map(|e| e.path())
+                .filter(|p| p.extension().map(|x| x == "toml").unwrap_or(false))
+                .collect();
+            if tomls.is_empty() {
+                format!("no model packs installed — sudo apt install bivox-models-ru-en ({} is empty)", dir.display())
+            } else {
+                let mut unreadable = 0;
+                for f in &tomls {
+                    if std::fs::read_to_string(f).is_err() {
+                        unreadable += 1;
+                    }
+                }
+                if unreadable > 0 {
+                    format!("{} manifest(s) in {} UNREADABLE by this user (mode?) — repair: sudo chmod 644 {}/*.toml",
+                            unreadable, dir.display(), dir.display())
+                } else {
+                    // readable but dirs missing
+                    format!("manifests present but model dirs not unpacked — repair: {}",
+                            "sudo apt install --reinstall ./bivox-models-ru-en_*_all.deb")
+                }
+            }
+        }
+        Err(_) => format!("no model packs installed — sudo apt install bivox-models-ru-en ({})", dir.display()),
+    }
 }
 
 fn state_dir() -> PathBuf {
@@ -625,7 +659,13 @@ impl Daemon {
     fn refresh_tray(&mut self) {
         let color = icon_color(self.st, self.release_ok, self.ready);
         let tip = if !self.ready && matches!(self.st, St::Idle | St::WorkerDown) {
-            "BiVox — ⛔ models missing: sudo apt install bivox-models-ru-en".to_string()
+            let reason = models_absence_reason(&self.args);
+            if reason.contains("UNREADABLE") {
+                format!("BiVox — ⛔ manifests unreadable: {}",
+                        reason.split("repair: ").nth(1).unwrap_or("chmod 644 /usr/share/bivox/models.d/*.toml"))
+            } else {
+                format!("BiVox — ⛔ {}", reason)
+            }
         } else if self.st == St::WorkerDown && self.slow_retry_at.is_some() {
             let e = self.last_worker_error.as_deref().unwrap_or("see worker.out");
             format!("BiVox — ⛔ worker crashing ({}), retrying every 30s", e)
@@ -864,8 +904,7 @@ impl Daemon {
         if models_path(&self.args).as_os_str().is_empty() {
             self.ready = false;
             self.st = St::WorkerDown;
-            self.last_worker_error =
-                Some("no unpacked model packs — sudo apt install bivox-models-ru-en".into());
+            self.last_worker_error = Some(models_absence_reason(&self.args));
             self.slow_retry_at = Some(Instant::now() + Duration::from_secs(30));
             self.note("models missing — worker NOT spawned (slow retry 30s)");
             self.refresh_tray();

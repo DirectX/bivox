@@ -77,16 +77,29 @@ fn doctor() {
                 // verify the dir the manifest POINTS TO is actually unpacked —
                 // distinguishes "models installed, core boot-raced (v0.2.9
                 // slow-retry heals)" from "models missing"
-                let text = std::fs::read_to_string(m.path()).unwrap_or_default();
-                let dir = text.lines().find_map(|l| l.split_once('=')
-                    .filter(|(k, _)| k.trim() == "dir")
-                    .map(|(_, v)| v.trim().trim_matches('"').to_string()))
-                    .unwrap_or_default();
-                let ok = !dir.is_empty()
+                // v0.2.13: distinguish THREE states — the nuc incident hid a
+                // permission-denied manifest behind a "NOT UNPACKED" message
+                let read = std::fs::read_to_string(m.path());
+                let (dir, readable) = match &read {
+                    Ok(text) => (
+                        text.lines().find_map(|l| l.split_once('=')
+                            .filter(|(k, _)| k.trim() == "dir")
+                            .map(|(_, v)| v.trim().trim_matches('"').to_string()))
+                            .unwrap_or_default(), true),
+                    Err(_) => (String::new(), false),
+                };
+                let ok = readable && !dir.is_empty()
                     && std::path::Path::new(&dir).join("onnx/streaming").exists();
-                println!("model pack: {} -> {} {}", m.path().display(), dir,
-                         if ok { "ON DISK ✓" } else { "NOT UNPACKED ✗" });
-                if !ok {
+                if !readable {
+                    println!("model pack: {} -> UNREADABLE ✗ ({})", m.path().display(),
+                             read.err().map(|e| format!("{e}")).unwrap_or_default());
+                    println!("  \u{26a0} manifest exists but this user cannot read it");
+                    println!("     (v0.2.11/0.2.7 debs shipped it mode 600 — root-only)");
+                    println!("     repair: sudo chmod 644 {}", m.path().display());
+                    println!("     then:  systemctl --user restart bivox-core");
+                    println!("     (or upgrade: bivox_0.2.13+ ships models-ru-en 0.2.8 with fixed modes)");
+                } else if !ok {
+                    println!("model pack: {} -> {} NOT UNPACKED ✗", m.path().display(), dir);
                     // manifest survived but its dir is gone: the models package
                     // is half-installed — usually a truncated 499 MB download or
                     // a full disk mid-extract. Diagnose space, then repair via
@@ -120,6 +133,8 @@ fn doctor() {
                         println!("     (no URL on disk — check the GitHub release that");
                         println!("      shipped bivox-models-ru-en_*.deb)");
                     }
+                } else {
+                    println!("model pack: {} -> {} ON DISK ✓", m.path().display(), dir);
                 }
             }
         }

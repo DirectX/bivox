@@ -37,6 +37,14 @@ echo "guards PASS"
 
 echo "== 1. build packages =="
 if [ "$FORCE" = 1 ]; then export BIVOX_FORCE_MODELS=1; fi
+# D-022 completeness: if the built models version was never attached to any
+# release (models.shipped.ver mismatch), ship it WITHOUT a version bump
+SHIPPED_VER=$(cat packaging/models.shipped.ver 2>/dev/null || echo 0.2.6)
+CUR_VER=$(cat packaging/models.ver 2>/dev/null || echo 0.2.6)
+if [ "$CUR_VER" != "$SHIPPED_VER" ]; then
+  echo "models v$CUR_VER built but never shipped (release has v$SHIPPED_VER) — forcing ship"
+  export BIVOX_MODELS_SHIP=1
+fi
 BIVOX_VERSION=$VER bash scripts/build_deb.sh
 
 SKIP=$(cat dist/models.built)
@@ -122,12 +130,13 @@ else
     "${ASSETS[@]}"
 
   # record where THIS models version is hosted (git-tracked; shipped code pkgs
-  # embed it so doctor prints the exact repair URL)
+  # embed it so doctor prints the exact repair URL) + which version is shipped
   if [ "$SKIP" = 0 ]; then
+    echo "$MODELS_VER" > packaging/models.shipped.ver
     echo "$MODELS_URL" > packaging/models.url
-    git add packaging/models.url
+    git add packaging/models.url packaging/models.shipped.ver
     git -c user.name=denis -c user.email=denis@localhost commit -q \
-      -m "chore(packaging): models $MODELS_VER hosted at $TAG" || true
+      -m "chore(packaging): models $MODELS_VER hosted at $TAG (shipped.ver recorded)" || true
     git push origin main 2>&1 | tail -1
   fi
 

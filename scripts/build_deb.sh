@@ -199,8 +199,21 @@ MHASH=$(cat models/onnx/streaming/v4_rnnt_dynamic_stream_step.onnx \
          models/onnx/golden/tokenizer_e2e.json models/onnx/golden/tokenizer_raw.json \
          packaging/models.control.in packaging/models.manifest.toml \
          | sha256sum | cut -d" " -f1)
+# v0.2.13 lesson: content-only hashing missed a FILE-MODE regression
+# (manifest shipped 600 = unreadable by core user). Hash modes too.
+MMODES=$(stat -c '%a %n' \
+         models/onnx/streaming/v4_rnnt_dynamic_stream_step.onnx \
+         models/onnx/vad/vad.onnx models/onnx/golden/mel_filters.f32 \
+         packaging/models.control.in packaging/models.manifest.toml \
+         | sha256sum | cut -d" " -f1)
+MHASH="${MHASH}-${MMODES}"
 PREV=$(cat $STATE_DIR/models.sha256 2>/dev/null || echo "")
-if [ "$MHASH" = "$PREV" ] && [ "${BIVOX_FORCE_MODELS:-0}" != 1 ]; then
+if [ "${BIVOX_MODELS_SHIP:-0}" = 1 ]; then
+  # content unchanged but this version was never attached to a GitHub release
+  # (models.shipped.ver mismatch) — rebuild AS-IS, no version bump
+  echo "models v$MODELS_VER not yet shipped — rebuilding without bump"
+  SKIP_MODELS=0
+elif [ "$MHASH" = "$PREV" ] && [ "${BIVOX_FORCE_MODELS:-0}" != 1 ]; then
   echo "models UNCHANGED ($MHASH) — skipping build (v$MODELS_VER current)"
   SKIP_MODELS=1
 else
@@ -232,7 +245,7 @@ cp models/onnx/vad/vad.onnx models/onnx/vad/vad.yaml $M/usr/share/bivox/models-r
 for f in mel_filters.f32 window_hann320.f32 tokenizer_e2e.json tokenizer_raw.json; do
   cp models/onnx/golden/$f $M/usr/share/bivox/models-ru-en/onnx/golden/
 done
-cp packaging/models.manifest.toml $M/usr/share/bivox/models.d/ru-en.toml
+install -m644 packaging/models.manifest.toml $M/usr/share/bivox/models.d/ru-en.toml
 # control from tracked template; inject dynamic Version after Package line
 sed "s/^Package: bivox-models-ru-en$/&\nVersion: $MODELS_VER/" \
     packaging/models.control.in > $M/DEBIAN/control
