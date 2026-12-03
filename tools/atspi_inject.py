@@ -382,6 +382,7 @@ class Patcher:
         self.t0 = time.monotonic()
         self.anchor = anchor
         self.committed = ""
+        self.byte_cut = False   # widget treats nChars as a BYTE budget (Writer)
         try:
             acc.queryComponent().grabFocus(0)
         except Exception:
@@ -398,15 +399,36 @@ class Patcher:
     def our_span(self) -> str:
         return self.current()[self.anchor:self.anchor + len(self.committed)]
 
-    def apply(self, new_text: str) -> dict:
+    def _span(self, target_len: int) -> str:
+        return self.current()[self.anchor:self.anchor + target_len]
+
+    def apply(self, new_text: str, budget_s: float = 0.12) -> dict:
+        """LCP-diff patch + VERIFIED REPAIR.
+
+        Widgets lie in two directions: GTK4 caches lag (prefix reads), and
+        LibreOffice's AT-SPI bridge truncates inserts by interpreting nChars as
+        a BYTE budget (cut mid-character -> U+FFFD in the buffer). Both are
+        handled WITHOUT per-app heuristics: we always send spec-correct char
+        lengths, then repair the shortfall geometrically — each iteration
+        re-inserts the missing tail, quirky widgets land ~half the remainder,
+        so convergence takes <10 steps inside the budget. External conflicts
+        (non-prefix reads) still freeze per drift policy."""
         t0 = time.perf_counter()
         cur = self.committed
         drift = lag = False
+        repaired = 0
         # reality check inside our span only
         actual = self.our_span()
         if actual != cur:
+            # U+FFFD tail = byte-cut artifact: treat as truncation at boundary
+            stripped = actual.rstrip("\ufffd")
+            if actual != stripped:
+                self.et.deleteText(self.anchor + len(stripped),
+                                   self.anchor + len(actual))
+                actual = stripped
+                cur = cur[:len(stripped)] if cur.startswith(stripped) else stripped
             if actual.startswith(cur) or cur.startswith(actual):
-                lag = True  # GTK4 a11y cache truncation: trust longer read
+                lag = True  # cache truncation: trust longer read
                 if len(actual) > len(cur):
                     cur = actual
             else:
@@ -419,28 +441,67 @@ class Patcher:
         if len(cur) > n:
             self.et.deleteText(self.anchor + n, self.anchor + len(cur))
         tail = new_text[n:]
+
+        def ins(k: int) -> None:
+            """Insert new_text[k:] with the widget's proven budget unit."""
+            rem = new_text[k:]
+            budget = len(rem.encode()) if self.byte_cut else len(rem)
+            self.et.insertText(self.anchor + k, rem, budget)
+
+        def clean_read() -> str:
+            """Span read with U+FFFD cut-artifact stripped (and removed
+            from the buffer — it is OUR text, never user content)."""
+            read = self._span(len(new_text))
+            r = read.rstrip("\ufffd")
+            if r != read:
+                self.et.deleteText(self.anchor + len(r), self.anchor + len(read))
+                return self._span(len(new_text))
+            return read
+
         if tail:
-            self.et.insertText(self.anchor + n, tail, len(tail))
+            ins(n)
+        # ---- verified repair loop (adaptive budget) ----
+        deadline = t0 + budget_s
+        last = None
+        ok = False
+        read = clean_read()
+        # byte-cut detection: sent len(tail) CHARS as budget; if the landed
+        # portion's BYTES nearly equal that budget, the widget spent bytes
+        if tail and read != new_text and new_text.startswith(read):
+            landed = read[n:]
+            if len(landed) < len(tail) and 0 <= len(tail) - len(landed.encode()) < 4:
+                self.byte_cut = True
+        while True:
+            if read == new_text:
+                ok = True
+                break
+            if not new_text.startswith(read):
+                if not drift:
+                    drift = True
+                break
+            if read == last:
+                # stable short prefix across two polls -> dropped tail
+                if time.perf_counter() >= deadline:
+                    break
+                ins(len(read))
+                repaired += 1
+                last = None
+                read = clean_read()
+                continue
+            if time.perf_counter() >= deadline:
+                break
+            last = read
+            time.sleep(0.01)
+            read = clean_read()
         lat = (time.perf_counter() - t0) * 1000
-        # readback: GTK4 a11y cache lags inserts — settle briefly (prefix rule)
-        read = self.current()[self.anchor:self.anchor + len(new_text)]
-        tries = 0
-        while read != new_text and new_text.startswith(read) and tries < 4:
-            time.sleep(0.005)
-            read = self.current()[self.anchor:self.anchor + len(new_text)]
-            tries += 1
-        ok = read == new_text
         if not ok and not drift:
-            if new_text.startswith(read) or read.startswith(new_text):
-                lag = True
-            else:
-                drift = True
-        self.committed = new_text if ok else read
+            lag = True
+        self.committed = new_text if ok else self._span(len(new_text))
         rec = {"rel": round(time.monotonic() - self.t0, 3),
                "anchor": self.anchor, "len": len(new_text),
                "ins": len(tail), "del": max(0, len(cur) - n),
                "lat_ms": round(lat, 1), "drift": drift, "verify": ok,
-               "lag": lag}
+               "lag": lag, "repaired": repaired}
         self.history.append(rec)
         if self.log:
             self.log.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -557,17 +618,11 @@ def run(sock, app_spec, anchor, logpath, a_wait=30.0):
         elif t == "asr.final":
             full = m.get("text", "") or p.committed
             want = target_for(full)
-            p.apply(want)
-            # span-scoped verification: our anchored span must equal the
-            # committed text; foreign content outside it is irrelevant.
-            deadline = time.time() + 1.0
+            r = p.apply(want, budget_s=1.5)  # repair loop drives convergence
             span = p.our_span()
-            ours = full
-            while span != ours and time.time() < deadline:
-                time.sleep(0.05)
-                span = p.our_span()
-            tag = "verified" if span == ours else \
-                f"MISMATCH span={len(span)} want={len(ours)}"
+            tag = ("verified" if span == want else
+                   f"repaired={r['repaired']} " if r["verify"] else
+                   f"MISMATCH span={len(span)} want={len(want)}")
             lat = sorted(h["lat_ms"] for h in p.history)
             p95 = lat[max(0, int(len(lat) * 0.95) - 1)] if lat else 0
             print(f"\n✔ final [{m.get('reason')}] patches={n_patch} "
