@@ -42,13 +42,19 @@ Open **Plugins** in the DSH sidebar → **Add plugin**, paste the spec, done.
 Or ask the agent: *"install the bundle from this git spec"*.
 
 ```
-git+https://github.com/Directx/bivox.git#<full-commit-sha>&path:dsh-plugin
+git+https://github.com/DirectX/bivox.git#<full-commit-sha>&path:dsh-plugin
 ```
 
 The latest published tag works too (reinstall manually to update):
 
 ```
-git+https://github.com/Directx/bivox.git#v0.2.21&path:dsh-plugin
+git+https://github.com/DirectX/bivox.git#v0.2.21&path:dsh-plugin
+```
+
+Copy-paste ready, pinned to the v0.2.21 commit (enables the **Update** button):
+
+```
+git+https://github.com/DirectX/bivox.git#6c58ffc1e885046618c311f6506d8780927d6bac&path:dsh-plugin
 ```
 
 > Pin a **full 40-character commit** if you want the **Update** button in the
@@ -56,9 +62,6 @@ git+https://github.com/Directx/bivox.git#v0.2.21&path:dsh-plugin
 > DSH cannot version-compare them (that is pnpm's git model, not ours).
 > Find the sha on the [releases page](https://github.com/DirectX/bivox/releases)
 > (the tag target commit).
-
-Case note: the GitHub account is `DirectX` — if pnpm lowercases it in your
-saved spec, that is expected and still resolves.
 
 ### From a local checkout (development)
 
@@ -123,7 +126,7 @@ node tools/dsh_plugin_test.mjs   # host half: SSE relay, claim=true, cancel-on-v
 ## По-русски
 
 Плагиn ставится из Plugins → Add plugin по прямой git-ссылке
-(`git+https://github.com/Directx/bivox.git#<tag или 40-символьный sha>&path:dsh-plugin`)
+(`git+https://github.com/DirectX/bivox.git#<tag или 40-символьный sha>&path:dsh-plugin`)
 или линкуется локально (`link:/путь/bivox/dsh-plugin`). Кнопка 🎤 рядом с
 полем ввода: partial'ы видны в превью, финальная строка вставляется в
 черновик точно в позицию курсора — без AT-SPI и без буфера обмена. Пока
