@@ -291,31 +291,34 @@ impl Capture {
                 });
                 ui.add_space(6.0);
 
-                // the big field: editable (fix a word before pasting).
-                // extreme_bg_color is TextEdit's frame background — lift it
-                // off the panel fill so the field reads as a distinct surface
-                ui.visuals_mut().extreme_bg_color =
-                    egui::Color32::from_rgb(38, 43, 68);
+                // the big field: editable (fix a word before pasting)
                 let avail = ui.available_size();
-                // reserve the button row (34) + its gap (10); the field takes
-                // everything else and SCROLLS internally (v0.2.23): text must
-                // never push the layout past the viewport. INFINITY width
-                // disabled wrapping — long dictation ran off the right edge;
-                // wrap to the available width instead, and stick_to_bottom
-                // follows the live stream until the user scrolls up.
+                // v0.2.24: the field SURFACE is a fixed bordered container —
+                // one frame around the whole control (text + scrollbar),
+                // filling all space down to the buttons from the first frame.
+                // TextEdit is frameless INSIDE a filling ScrollArea: the old
+                // .frame(true) drew the border around the galley, which grew
+                // with the text and scrolled with it — top border visible at
+                // the start, bottom border visible at the end, never both.
                 let field_h = (avail.y - 44.0).max(80.0);
                 let mut resp = None;
-                egui::ScrollArea::vertical()
-                    .max_height(field_h)
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(38, 43, 68))
+                    .corner_radius(10.0)
+                    .stroke(egui::Stroke::new(
+                        1.0, egui::Color32::from_rgb(66, 74, 108)))
+                    .inner_margin(10.0)
                     .show(ui, |ui| {
-                        resp = Some(ui.add(
-                            egui::TextEdit::multiline(&mut self.text)
-                                .font(egui::FontId::proportional(21.0))
-                                .desired_width((avail.x - 16.0).max(100.0))
-                                .frame(true),
-                        ));
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false]) // fill, never grow
+                            .stick_to_bottom(true)       // follow the stream
+                            .show(ui, |ui| {
+                                resp = Some(ui.add(
+                                    egui::TextEdit::multiline(&mut self.text)
+                                        .font(egui::FontId::proportional(21.0))
+                                        .frame(false),
+                                ));
+                            });
                     });
                 field_focused = resp.map(|r| r.has_focus()).unwrap_or(false);
 
@@ -526,6 +529,53 @@ mod geom_tests {
             assert!(fits, "len={len}: content max_y={max_y} exceeds viewport 420");
             assert!(tail || len == 0, "len={len}: live tail not visible (no stick_to_bottom?)");
         }
+    }
+
+    /// v0.2.24 regression: the field border must be a FIXED container rect —
+    /// same size for a short and a overflowing text (the old frame(true) drew
+    /// it around the galley, so it grew and scrolled with the content).
+    fn field_border_rect(len: usize) -> Option<egui::Rect> {
+        let (_tx, rx) = channel::<Ev>();
+        let mut c = Capture::new(rx);
+        c.connected = true;
+        c.sized = true;
+        let text = "У Лукоморья дуб зелёный, златая цепь на дубе том. ".repeat(len / 52 + 1);
+        c.text = text;
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut out = None;
+        for _ in 0..3 {
+            out = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(720.0, 420.0))),
+                    ..Default::default()
+                },
+                |ctx| c.draw(ctx),
+            ));
+        }
+        // the field surface: stroked rounded rect taller than wide-of-button
+        // row — the big bordered container between header and buttons
+        out.unwrap().shapes.iter().filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.stroke.width > 0.5 && r.rect.height() > 100.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        }).max_by_key(|r| (r.height() * 100.0) as i64)
+    }
+
+    #[test]
+    fn field_border_is_a_fixed_container() {
+        let short = field_border_rect(60).expect("no bordered field at len=60");
+        let long = field_border_rect(6000).expect("no bordered field at len=6000");
+        // identical placement at both lengths (fills the region, never grows)
+        let same = (short.min - long.min).length() < 0.5
+            && (short.max - long.max).length() < 0.5;
+        assert!(same, "field border moved: short={short:?} long={long:?}");
+        // and it fills most of the field region (not the galley's height)
+        assert!(short.height() > 200.0, "border too short: {:?}", short);
     }
 }
 
