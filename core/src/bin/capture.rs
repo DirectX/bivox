@@ -192,14 +192,21 @@ impl eframe::App for Capture {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(ctx)
+    }
+}
+
+impl Capture {
+    /// the frame body, split from eframe::App so tests can drive it offscreen
+    fn draw(&mut self, ctx: &egui::Context) {
         self.drain();
 
         // ~25% of the primary monitor (user spec 20-30%); mutter places it
         if !self.sized {
             self.sized = true;
             if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
-                let w = (m.x * 0.33).max(460.0);
-                let h = (m.y * 0.31).max(265.0);
+                let w = (m.x * 0.40).max(540.0);
+                let h = (m.y * 0.38).max(330.0);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
                     egui::vec2(w, h)));
             }
@@ -252,6 +259,35 @@ impl eframe::App for Capture {
                             .color(egui::Color32::from_rgb(150, 160, 190))
                             .size(13.0),
                     );
+                    // status lives in the header (v0.2.23): the button row
+                    // must stay one line, or the panel overflows the
+                    // viewport and the bottom corners clip
+                    if !self.status.is_empty() {
+                        let w = ui.available_width();
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(w, 16.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(&self.status)
+                                                .size(12.5)
+                                                .color(if self.copied
+                                                    || self.status.starts_with("nothing")
+                                                    || self.status.starts_with("bus")
+                                                {
+                                                    egui::Color32::from_rgb(60, 200, 120)
+                                                } else {
+                                                    egui::Color32::from_rgb(244, 198, 62)
+                                                }),
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    }
                 });
                 ui.add_space(6.0);
 
@@ -261,16 +297,27 @@ impl eframe::App for Capture {
                 ui.visuals_mut().extreme_bg_color =
                     egui::Color32::from_rgb(38, 43, 68);
                 let avail = ui.available_size();
-                // reserve exactly the button row (34) + its gap (10): the row
-                // then lands flush against the bottom padding
-                let resp = ui.add_sized(
-                    [avail.x, (avail.y - 44.0).max(60.0)],
-                    egui::TextEdit::multiline(&mut self.text)
-                        .font(egui::FontId::proportional(21.0))
-                        .desired_width(f32::INFINITY)
-                        .frame(true),
-                );
-                field_focused = resp.has_focus();
+                // reserve the button row (34) + its gap (10); the field takes
+                // everything else and SCROLLS internally (v0.2.23): text must
+                // never push the layout past the viewport. INFINITY width
+                // disabled wrapping — long dictation ran off the right edge;
+                // wrap to the available width instead, and stick_to_bottom
+                // follows the live stream until the user scrolls up.
+                let field_h = (avail.y - 44.0).max(80.0);
+                let mut resp = None;
+                egui::ScrollArea::vertical()
+                    .max_height(field_h)
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        resp = Some(ui.add(
+                            egui::TextEdit::multiline(&mut self.text)
+                                .font(egui::FontId::proportional(21.0))
+                                .desired_width((avail.x - 16.0).max(100.0))
+                                .frame(true),
+                        ));
+                    });
+                field_focused = resp.map(|r| r.has_focus()).unwrap_or(false);
 
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -287,21 +334,6 @@ impl eframe::App for Capture {
                             .min_size(egui::vec2(90.0, 34.0)),
                     ).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    if !self.status.is_empty() {
-                        ui.add_space(16.0); // breathe between Close and note
-                        ui.label(
-                            egui::RichText::new(&self.status)
-                                .size(12.5)
-                                .color(if self.copied
-                                    || self.status.starts_with("nothing")
-                                    || self.status.starts_with("bus")
-                                {
-                                    egui::Color32::from_rgb(60, 200, 120)
-                                } else {
-                                    egui::Color32::from_rgb(244, 198, 62)
-                                }),
-                        );
                     }
                 });
             });
@@ -364,6 +396,7 @@ impl eframe::App for Capture {
     }
 }
 
+
 fn selftest() -> i32 {
     // connect to the bus, stream until asr.final (or 15s), report what the
     // capture view WOULD show. Verifies the reader/parse path headlessly.
@@ -405,7 +438,7 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_always_on_top()
             .with_resizable(true)
-            .with_inner_size([616.0, 352.0]), // resized to ~33% of
+            .with_inner_size([720.0, 420.0]), // resized to ~40/38% of
                                             // monitor on the first frame
         ..Default::default()
     };
@@ -437,6 +470,63 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(Capture::new(rx)))
         }),
     )
+}
+
+#[cfg(test)]
+mod geom_tests {
+    use super::*;
+
+    /// Offscreen layout drive: does the panel fit the viewport at ANY text
+    /// length (v0.2.23 bug: long text pushed the button row + bottom corners
+    /// past the window edge), and does stick_to_bottom keep the live tail
+    /// visible? ctx.run needs no compositor.
+    fn drive(len: usize) -> (f32, bool, bool) {
+        let (_tx, rx) = channel::<Ev>();
+        let mut c = Capture::new(rx);
+        c.connected = true;
+        c.sized = true; // skip the viewport-resize command in headless runs
+        let text: String =
+            "У Лукоморья дуб зелёный, златая цепь на дубе том. ".repeat(len / 52 + 1);
+        c.text = text.clone();
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut out = None;
+        for _ in 0..3 {
+            // several passes: scrollbars settle on the second
+            out = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(720.0, 420.0))),
+                    ..Default::default()
+                },
+                |ctx| c.draw(ctx),
+            ));
+        }
+        let out = out.unwrap();
+        let max_y = out.shapes.iter()
+            .map(|cs| cs.clip_rect.max.y).fold(0.0f32, f32::max);
+        let fits = max_y <= 420.5;
+        // every painted glyph, via Text shapes' galleys (what the user sees)
+        let mut visible = String::new();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                visible.push_str(&t.galley.text());
+            }
+        }
+        let tail_word = text.split_whitespace().last()
+            .unwrap_or("").trim_end_matches('.');
+        let tail_ok = tail_word.is_empty() || visible.contains(tail_word);
+        (max_y, fits, tail_ok)
+    }
+
+    #[test]
+    fn panel_fits_viewport_at_any_length() {
+        for len in [0usize, 100, 1200, 6000] {
+            let (max_y, fits, tail) = drive(len);
+            assert!(fits, "len={len}: content max_y={max_y} exceeds viewport 420");
+            assert!(tail || len == 0, "len={len}: live tail not visible (no stick_to_bottom?)");
+        }
+    }
 }
 
 #[cfg(test)]
