@@ -302,24 +302,34 @@ impl Capture {
                 // the start, bottom border visible at the end, never both.
                 let field_h = (avail.y - 44.0).max(80.0);
                 let mut resp = None;
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(38, 43, 68))
-                    .corner_radius(10.0)
-                    .stroke(egui::Stroke::new(
-                        1.0, egui::Color32::from_rgb(66, 74, 108)))
-                    .inner_margin(10.0)
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false]) // fill, never grow
-                            .stick_to_bottom(true)       // follow the stream
-                            .show(ui, |ui| {
-                                resp = Some(ui.add(
-                                    egui::TextEdit::multiline(&mut self.text)
-                                        .font(egui::FontId::proportional(21.0))
-                                        .frame(false),
-                                ));
-                            });
-                    });
+                // v0.2.25: allocate_ui RESERVES the field region — a filling
+                // ScrollArea alone swallows every remaining pixel and pushes
+                // the button row below the viewport (v0.2.24 regression).
+                ui.allocate_ui(egui::vec2(avail.x, field_h), |ui| {
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(38, 43, 68))
+                        .corner_radius(10.0)
+                        .stroke(egui::Stroke::new(
+                            1.0, egui::Color32::from_rgb(66, 74, 108)))
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false]) // fill, never grow
+                                .stick_to_bottom(true)       // follow the stream
+                                .show(ui, |ui| {
+                                    resp = Some(ui.add(
+                                        egui::TextEdit::multiline(&mut self.text)
+                                            .font(egui::FontId::proportional(21.0))
+                                            // explicit: TextEdit's default
+                                            // desired_width is 180px — without
+                                            // this the galley wrapped at half
+                                            // the container (v0.2.24 bug)
+                                            .desired_width(ui.available_width())
+                                            .frame(false),
+                                    ));
+                                });
+                        });
+                });
                 field_focused = resp.map(|r| r.has_focus()).unwrap_or(false);
 
                 ui.add_space(10.0);
@@ -506,20 +516,65 @@ mod geom_tests {
             ));
         }
         let out = out.unwrap();
+        // v0.2.25: measure the SHAPE bounding box — clip_rect is the scroll
+        // viewport and always fits, hiding the very overflow v0.2.24 shipped.
+        // The window-filling panel background is excluded: its rect may
+        // overdraw the viewport edge by a couple of pixels (clipped by the
+        // OS anyway); the regression signal is CONTENT (buttons, field).
         let max_y = out.shapes.iter()
-            .map(|cs| cs.clip_rect.max.y).fold(0.0f32, f32::max);
+            .filter(|cs| cs.shape.visual_bounding_rect().width() < 700.0)
+            .map(|cs| cs.shape.visual_bounding_rect().max.y)
+            .fold(0.0f32, f32::max);
         let fits = max_y <= 420.5;
         // every painted glyph, via Text shapes' galleys (what the user sees)
         let mut visible = String::new();
+        let mut max_text_w = 0.0f32;
         for cs in &out.shapes {
             if let egui::epaint::Shape::Text(t) = &cs.shape {
                 visible.push_str(&t.galley.text());
+                max_text_w = max_text_w.max(t.galley.rect.width());
             }
         }
         let tail_word = text.split_whitespace().last()
             .unwrap_or("").trim_end_matches('.');
         let tail_ok = tail_word.is_empty() || visible.contains(tail_word);
-        (max_y, fits, tail_ok)
+        // width fill: the field must lay out near the container width, not
+        // TextEdit's 180px default (v0.2.24 wrapped at ~40% of the window)
+        let fills = len == 0 || max_text_w > 500.0;
+        (max_y, fits && tail_ok && fills, tail_ok)
+    }
+
+    #[test]
+    fn geom_dump() {
+        if std::env::var("BIVOX_GEOM_DUMP").is_err() { return; }
+        for len in [60usize, 6000] {
+            let (_tx, rx) = channel::<Ev>();
+            let mut c = Capture::new(rx);
+            c.connected = true; c.sized = true;
+            c.text = "У Лукоморья дуб зелёный, златая цепь на дубе том. ".repeat(len / 52 + 1);
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut out = None;
+            for _ in 0..3 {
+                out = Some(ctx.run(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,
+                        egui::vec2(720.0, 420.0))),
+                    ..Default::default() }, |ctx| c.draw(ctx)));
+            }
+            println!("--- len={len} ---");
+            for cs in &out.unwrap().shapes {
+                let r = cs.shape.visual_bounding_rect();
+                let kind = match &cs.shape {
+                    egui::epaint::Shape::Text(_) => "text",
+                    egui::epaint::Shape::Rect(_) => "rect",
+                    _ => "other",
+                };
+                if r.width() > 40.0 && r.height() > 8.0 {
+                    println!("{kind:5} x=[{:.0}..{:.0}] y=[{:.0}..{:.0}]",
+                        r.min.x, r.max.x, r.min.y, r.max.y);
+                }
+            }
+        }
     }
 
     #[test]
