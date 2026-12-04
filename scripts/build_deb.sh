@@ -28,6 +28,7 @@ mkdir -p $C/usr/bin $C/usr/share/bivox $C/usr/share/doc/bivox $C/lib/udev/rules.
 install -m755 core/target/release/bivox-core       $C/usr/bin/
 install -m755 core/target/release/bivox-ctl        $C/usr/bin/
 install -m755 core/target/release/bivox-hotkey     $C/usr/bin/
+install -m755 core/target/release/bivox-capture    $C/usr/bin/
 install -m755 asr-rs/target/release/asr-worker     $C/usr/bin/bivox-asr-worker
 install -m644 LICENSE $C/usr/share/doc/bivox/copyright 2>/dev/null || echo "MIT" > $C/usr/share/doc/bivox/copyright
 install -m644 tools/atspi_inject.py $C/usr/share/bivox/atspi_inject.py

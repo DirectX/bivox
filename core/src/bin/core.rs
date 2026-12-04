@@ -356,7 +356,7 @@ fn scan_models(args: &Args) -> Vec<ModelInfo> {
 /// Human-readable reason WHY no pack resolved (v0.2.13): the nuc incident —
 //  manifests present but mode-600 → core user cannot read them → the old code
 //  treated that as "no models" and printed a WRONG apt hint.
-fn models_absence_reason(args: &Args) -> String {
+fn models_absence_reason(_args: &Args) -> String {
     let dir = manifest_dir();
     match std::fs::read_dir(&dir) {
         Ok(rd) => {
@@ -519,6 +519,7 @@ struct Daemon {
     snap: Arc<Mutex<serde_json::Value>>,
     sup: Supervisor,
     patch_sup: Supervisor,
+    cap_sup: Supervisor,
     watch_sup: Supervisor,
     args: Args,
     tray: TrayIcon,
@@ -598,6 +599,21 @@ impl Daemon {
         let args = vec![self.injector_script(), "--watch".into()];
         self.watch_sup.start_cmd(&py, &args, &self.runs_dir(), "watcher");
         self.note("focus watcher spawned");
+    }
+
+    fn spawn_capture(&mut self) {
+        if self.cap_sup.child.is_some() {
+            return; // one window at a time; it survives across sessions
+        }
+        let bin = exe_dir().join("bivox-capture");
+        if !bin.exists() {
+            self.note(&format!("capture window missing ({})", bin.display()));
+            return;
+        }
+        let args: Vec<String> = vec![];
+        self.cap_sup.start_cmd(&bin.to_string_lossy(), &args,
+                               &self.runs_dir(), "capture");
+        self.note("capture window spawned (fallback, D-026)");
     }
 
     fn spawn_patcher(&mut self) {
@@ -696,6 +712,7 @@ impl Daemon {
             "worker_restarts": self.sup.restarts,
             "patcher": if self.patch_sup.child.is_some() { "running" } else { "stopped" },
             "watcher": if self.watch_sup.child.is_some() { "running" } else { "stopped" },
+            "capture": if self.cap_sup.child.is_some() { "open" } else { "closed" },
             "a11y_bridge": if self.a11y { "healthy" } else { "healed-at-boot" },
             "runs": self.runs_dir().to_string_lossy().to_string(),
             "models_path": models_path(&self.args).to_string_lossy().to_string(),
@@ -935,8 +952,29 @@ impl Daemon {
             self.release_ok = true;
             self.note("release-OK: key may be released, recording continues");
         }
-        // patcher exits on asr.final by itself; reap silently
-        let _ = self.patch_sup.poll_death();
+        // patcher exits on asr.final by itself; exit 5 = DECISIVE refusal
+        // (D-026): the focused app has no editable a11y tree — open the
+        // universal capture window so the dictation is never lost
+        if let Some(code) = self.patch_sup.poll_death() {
+            match code {
+                Some(5) => {
+                    self.note("injector refused — opening capture window");
+                    self.spawn_capture();
+                }
+                Some(0) => {
+                    // injection succeeded this session — the fallback window
+                    // is no longer the story; close it (user is back in an
+                    // injectable app)
+                    if self.cap_sup.child.is_some() {
+                        self.note("injection OK — closing capture window");
+                        self.cap_sup.kill();
+                    }
+                }
+                _ => {}
+            }
+        }
+        // reap closed capture so the NEXT refusal can re-open it
+        let _ = self.cap_sup.poll_death();
         if self.watch_sup.poll_death().is_some() {
             self.note("watcher died — respawning");
             self.start_watcher();
@@ -1000,6 +1038,7 @@ impl Daemon {
 
     fn shutdown(&mut self) {
         self.patch_sup.kill();
+        self.cap_sup.kill();
         self.watch_sup.kill();
         if let Some(ch) = self.sup.child.as_mut() {
             let _ = ch.kill();
@@ -1131,6 +1170,7 @@ fn main() -> ExitCode {
         snap,
         sup,
         patch_sup: Supervisor::new(),
+        cap_sup: Supervisor::new(),
         watch_sup: Supervisor::new(),
         args,
         tray,

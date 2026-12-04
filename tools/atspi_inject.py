@@ -283,7 +283,11 @@ def scan_apps():
             aname = app.name or ""
         except Exception:
             continue
-        if aname.lower() in ("gnome-shell", "mutter-x11-frames", ""):
+        if aname.lower() in ("gnome-shell", "mutter-x11-frames",
+                             "bivox-capture", ""):
+            # bivox-capture is OUR fallback window: it must never become an
+            # injection target (its TextEdit IS editable — targeting it would
+            # loop capture into itself on the next session)
             continue
         info = {"name": aname, "frames": [], "has_edit": False,
                 "focused_edit": False}
@@ -534,6 +538,14 @@ def run(sock, app_spec, anchor, logpath, a_wait=30.0):
         name, why, decisive = watch_target()
         if name:
             print(f"[inject] auto: watcher target {name!r} — {why}", flush=True)
+        elif decisive:
+            # DECISIVE refusal (D-026): we KNOW where focus is and the app has
+            # no editable a11y tree (Terminal, Electron without a11y, …).
+            # Exit 5 tells core to open the universal capture window instead
+            # of failing vaguely — dictation is never lost, just rerouted.
+            print(f"[inject] REFUSE: {why} — capture fallback (exit 5)",
+                  file=sys.stderr, flush=True)
+            return 5
         else:
             print(f"[inject] auto: no injection target — {why}", file=sys.stderr,
                   flush=True)

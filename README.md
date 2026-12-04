@@ -17,6 +17,7 @@ Speak a mixed sentence — BiVox writes both languages correctly. No cloud, no a
 - **Verified injection.** BiVox writes through the accessibility bridge (AT-SPI2), reads the document back, and patches **only its own span** — your existing text can't be destroyed. If the focused app exposes no editable field, BiVox **refuses** instead of typing blind.
 - **Tray colors** tell the state at a glance: 🔵 armed · 🟢 listening · 🟡 safe to release (auto mode, Telegram-style) · 🔴 error (tooltip + `doctor` name the exact cause).
 - **Tray menus:** 🧠 Model (switch installed model packs) and 🎤 Input (pick the microphone).
+- **Capture fallback.** When an app refuses injection (GNOME Terminal, Electron without a11y), a semi-transparent window opens instead, streaming your words live — **Copy to clipboard** puts the text on the clipboard and returns focus to your app, ready to paste. Dictation is never lost.
 
 ## Supported apps
 
@@ -24,7 +25,7 @@ Speak a mixed sentence — BiVox writes both languages correctly. No cloud, no a
 | --- | --- |
 | GNOME Text Editor, gedit, LibreOffice Writer | ✅ verified patch, exact to the character |
 | VS Code, Chrome, Telegram (Electron) | ⚠ best-effort (partial a11y trees) |
-| GNOME Terminal | ❌ refuses synthetic input by design — dictate into an editor |
+| GNOME Terminal | ❌ refuses synthetic input by design — the capture window streams instead |
 | Apps with no accessible text field | ❌ honest refusal (data safety first) |
 
 ## Installation
