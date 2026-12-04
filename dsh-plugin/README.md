@@ -83,6 +83,42 @@ corepack enable && corepack prepare pnpm@latest --activate
 > Find the sha on the [releases page](https://github.com/DirectX/bivox/releases)
 > (the tag target commit).
 
+### Quick path — verified end-to-end (Ubuntu, DSH + BiVox on one machine)
+
+Four steps, in this order; each one is a real trap someone already fell
+into, so do not skip them:
+
+```bash
+# 1. pnpm — DSH installs EVERY bundle through it (git specs AND link:);
+#    without it the install fails with a generic "installation failed"
+npm i -g pnpm    # or: corepack enable && corepack prepare pnpm@latest --activate
+
+# 2. install the bundle: Plugins → Add plugin → paste the pinned spec
+#    (copy-paste ready above)
+
+# 3. RESTART DSH — the host half of a bundle loads into the server process
+#    once; a page reload is NOT enough (symptom of skipping this: the button
+#    appears, /bivox/ping answers 404, nothing happens on click)
+#    e.g. pkill -f 'dsh web' ; dsh web ...   (however you start it)
+
+# 4. verify the bridge from the SAME machine (user!) that runs both sides:
+curl -s localhost:<DSH_PORT>/bivox/ping | python3 -m json.tool
+#    → {"ok": true, "bus": {"reachable": true}, "core": {"reachable": true},
+#       "host_user": <your uid>, ...}
+```
+
+Then open the page, click 🎤 **in the composer of THIS DSH instance**, speak
+into this machine's microphone — text lands in the draft. Two failure modes
+worth recognizing by sight:
+
+* **`ok:false`, `core: ENOENT`** → DSH runs as another user (or under a
+  systemd service with a different `XDG_RUNTIME_DIR`) than bivox-core: the
+  sockets are per-user. Run DSH from your desktop session.
+* **`ok:true` but silence while typing** → you are dictating to the wrong
+  microphone: the button listens on the DSH **host** machine (see
+  "Which microphone?" above). Through `ssh -L` this looks exactly like a
+  broken plugin — it is not, the audio just is not there.
+
 ### From a local checkout (development)
 
 ```
