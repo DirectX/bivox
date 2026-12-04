@@ -125,17 +125,24 @@ fn detect_repo() -> String {
     if let Ok(v) = std::env::var("BIVOX_REPO") {
         return v;
     }
-    if installed_layout() {
-        return "/usr/share/bivox".into();
-    }
+    // D-032: a dev build is identified by ITS OWN location, never by what
+    // else happens to be installed: the checkout walk runs BEFORE the
+    // installed-layout heuristic. Ryzen (dev checkout + deb side by side)
+    // crash-looped because the /usr config-existence check hijacked the repo
+    // to /usr/share/bivox — the derived worker path did not exist there.
     // dev: walk up from the exe to the checkout root (dir holding
     // tools/atspi_inject.py) — depth-independent, unlike nth(N)
     if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors().take(6) {
-            if anc.join("tools/atspi_inject.py").exists() {
-                return anc.to_string_lossy().to_string();
+        if !exe.starts_with("/usr") {
+            for anc in exe.ancestors().take(6) {
+                if anc.join("tools/atspi_inject.py").exists() {
+                    return anc.to_string_lossy().to_string();
+                }
             }
         }
+    }
+    if installed_layout() {
+        return "/usr/share/bivox".into();
     }
     std::env::current_dir().map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| ".".into())

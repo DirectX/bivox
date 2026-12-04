@@ -74,7 +74,7 @@ def kill_all():
                     "bivox-core", "bivox-hotkey"], capture_output=True)
     subprocess.run(["pkill", "-x", "bivox-core"], capture_output=True)
     subprocess.run(["pkill", "-f", "[b]ivox_asr.worker"], capture_output=True)
-    subprocess.run(["pkill", "-f", "[b]ivox-asr-worke"], capture_output=True)
+    subprocess.run(["pkill", "-f", "[a]sr-worke"], capture_output=True)
     time.sleep(0.4)
 
 
@@ -132,7 +132,7 @@ def main():
         check(r2.get("ok"), "G: ctl toggle/cancel accepted")
 
         # ---------------- I: kill -9 worker -> down + respawn --------------
-        wp = subprocess.run(["pgrep", "-f", "bivox_asr.worker"],
+        wp = subprocess.run(["pgrep", "-f", "bivox_asr[.]worker|asr-worke"],
                             capture_output=True, text=True)
         if not wp.stdout.strip():
             check(False, "I: worker was running before kill test",

@@ -44,8 +44,11 @@ fn doctor() {
         println!("process {pat}: {}", if hit { "running" } else { "NOT RUNNING" });
     }
     // NOTE: comm is truncated to 15 chars — "-x bivox-asr-worker" can NEVER
-    // match; use -f on the full cmdline
-    let rust_w = Command::new("pgrep").args(["-f", "[b]ivox-asr-worke"]).output()
+    // match; use -f on the full cmdline. Pattern is the worker's own name
+    // ("asr-worke"), NOT the packaged path prefix: the dev checkout binary is
+    // <repo>/asr-rs/target/release/asr-worker — "bivox-asr-worke" missed it
+    // and doctor lied "NO WORKER" on a healthy dev box (v0.2.22).
+    let rust_w = Command::new("pgrep").args(["-f", "[a]sr-worke"]).output()
         .ok().map(|o| o.status.success()).unwrap_or(false);
     let py_w = Command::new("pgrep").args(["-f", "bivox_asr[.]worker"]).output()
         .ok().map(|o| o.status.success()).unwrap_or(false);

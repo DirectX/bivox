@@ -49,7 +49,13 @@ fn default_models() -> PathBuf {
             return PathBuf::from(v);
         }
     }
-    let md = std::path::Path::new("/usr/share/bivox/models.d");
+    // same manifest seam as core (BIVOX_MANIFEST_DIR) — tests and odd
+    // layouts override; default is the packaged dir
+    let md = match std::env::var("BIVOX_MANIFEST_DIR") {
+        Ok(v) if !v.is_empty() => std::path::PathBuf::from(v),
+        _ => std::path::PathBuf::from("/usr/share/bivox/models.d"),
+    };
+    let md: &std::path::Path = &md;
     if let Ok(rd) = std::fs::read_dir(md) {
         let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
         files.sort();
