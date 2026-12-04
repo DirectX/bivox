@@ -68,7 +68,14 @@ git+https://github.com/DirectX/bivox.git#c211ccd323cd24b3af7cb7c3e9fbe765bdd2509
 installs bundles through pnpm, and for git specs it first runs
 `git ls-remote https://github.com/DirectX/bivox`. A missing tool or a
 GitHub-blocked network fails with the generic "installation failed" notice
-(see Troubleshooting).
+(see Troubleshooting). **pnpm is required for EVERY bundle install, `link:`
+paths included** — no pnpm, no install. Fastest bring-up:
+
+```bash
+npm i -g pnpm          # node already present if DSH runs on this machine
+# or, without global rights:
+corepack enable && corepack prepare pnpm@latest --activate
+```
 
 > Pin a **full 40-character commit** if you want the **Update** button in the
 > Plugins page to work for this bundle — branch/tag specs install fine but
