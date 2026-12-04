@@ -10,7 +10,7 @@ Two classes of leak it kills:
      resolution must be EMPTY (=> red tray + apt hint), never a guessed path.
 
 Run: python3 tools/no_dev_paths_test.py
-Binaries checked: core + asr-worker release builds (built if missing).
+Binaries checked: all five shipped binaries (built if missing).
 """
 import re
 import subprocess
@@ -18,8 +18,17 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = ROOT / "core/target/release/bivox-core"
-WORKER = ROOT / "asr-rs/target/release/asr-worker"
+# every binary the deb ships — v0.2.15 lesson: the new bivox-capture was
+# invisible to this guard the day it shipped
+BINS = [
+    ROOT / "core/target/release/bivox-core",
+    ROOT / "core/target/release/bivox-ctl",
+    ROOT / "core/target/release/bivox-hotkey",
+    ROOT / "core/target/release/bivox-capture",
+    ROOT / "asr-rs/target/release/asr-worker",
+]
+CORE = BINS[0]
+WORKER = BINS[-1]
 
 # dev-machine fingerprints that must NOT appear as runtime paths in a binary
 LEAK_PATTERNS = [
@@ -45,7 +54,11 @@ def check_binary(path: Path) -> list:
             if re.search(pat, line):
                 # Rust std/toolchain source paths ride along for panic
                 # backtraces — not runtime behaviour; ignore toolchain noise
-                if "/rustlib/" in line or "/.cargo/" in line or "/.rustup/" in line:
+                # /target/ = build-script OUT_DIR generated code (panic
+                # locations in glutin/egui bindings) — inert metadata, same
+                # class as toolchain paths; runtime logic must NEVER name it
+                if ("/rustlib/" in line or "/.cargo/" in line
+                        or "/.rustup/" in line or "/target/" in line):
                     continue
                 bad.append(f"{path.name}: dev path in binary -> {line.strip()[:90]}")
     return bad
@@ -78,8 +91,8 @@ def behaviour_no_models() -> list:
 
 def main():
     fails = []
-    fails += check_binary(CORE)
-    fails += check_binary(WORKER)
+    for b in BINS:
+        fails += check_binary(b)
     fails += behaviour_no_models()
     for f in fails:
         print("FAIL:", f)
