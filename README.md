@@ -19,6 +19,10 @@ Speak a mixed sentence — BiVox writes both languages correctly. No cloud, no a
 - **Tray menus:** 🧠 Model (switch installed model packs) and 🎤 Input (pick the microphone).
 - **Capture fallback.** When an app refuses injection (GNOME Terminal, Electron without a11y), a semi-transparent window opens instead, streaming your words live — **Copy to clipboard** puts the text on the clipboard and returns focus to your app, ready to paste. Dictation is never lost.
 
+<div align="center">
+<img src="images/screenshot.png" width="700" alt="BiVox capture window streaming dictation with Copy-to-clipboard button">
+</div>
+
 ## Supported apps
 
 | Apps | Reliability |

@@ -192,8 +192,8 @@ impl eframe::App for Capture {
         if !self.sized {
             self.sized = true;
             if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
-                let w = (m.x * 0.30).max(420.0);
-                let h = (m.y * 0.28).max(240.0);
+                let w = (m.x * 0.33).max(460.0);
+                let h = (m.y * 0.31).max(265.0);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
                     egui::vec2(w, h)));
             }
@@ -280,6 +280,7 @@ impl eframe::App for Capture {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     if !self.status.is_empty() {
+                        ui.add_space(16.0); // breathe between Close and note
                         ui.label(
                             egui::RichText::new(&self.status)
                                 .size(12.5)
@@ -378,8 +379,8 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_always_on_top()
             .with_resizable(true)
-            .with_inner_size([560.0, 320.0]), // resized to 25% of monitor
-                                            // on the first frame
+            .with_inner_size([616.0, 352.0]), // resized to ~33% of
+                                            // monitor on the first frame
         ..Default::default()
     };
     eframe::run_native(
