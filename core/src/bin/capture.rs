@@ -77,16 +77,35 @@ fn bus_reader(tx: std::sync::mpsc::Sender<Ev>) {
 struct Capture {
     rx: Receiver<Ev>,
     text: String,
+    // APPEND mode (v0.2.17): a new dictation session continues the buffer —
+    // previous sessions stay, the live session replaces only its own region
+    // starting at `session_start` (byte offset, always a char boundary).
+    // Replace-mode was the old default; it returns as a config option later.
+    session_start: usize,
     done: bool, // asr.final received; next partial starts a new session
     copied: bool,
+    copied_at: Option<std::time::Instant>, // toast, then auto-close
     sized: bool,
     status: String, // transient footer note
 }
 
 impl Capture {
     fn new(rx: Receiver<Ev>) -> Self {
-        Self { rx, text: String::new(), done: false, copied: false,
-               sized: false, status: String::new() }
+        Self { rx, text: String::new(), session_start: 0, done: false,
+               copied: false, copied_at: None, sized: false,
+               status: String::new() }
+    }
+
+    /// Replace the live-session region [from..] with `t`, clamping `from` to
+    /// a char boundary first — the field is user-editable, so a stale byte
+    /// offset (mid-character) must never panic replace_range.
+    fn replace_from(&mut self, from: usize, t: &str) {
+        let mut f = from.min(self.text.len());
+        while f > 0 && !self.text.is_char_boundary(f) {
+            f -= 1;
+        }
+        self.session_start = f;
+        self.text.replace_range(f.., t);
     }
 
     fn drain(&mut self) {
@@ -94,16 +113,21 @@ impl Capture {
             match ev {
                 Ev::Partial(t) => {
                     if self.done {
-                        // fresh session in the same window: start clean
-                        self.text.clear();
+                        // new session: keep everything written so far,
+                        // continue after a single space separator
+                        if !self.text.is_empty() && !self.text.ends_with(' ') {
+                            self.text.push(' ');
+                        }
+                        self.session_start = self.text.len();
                         self.done = false;
                         self.status.clear();
                     }
-                    self.text = t;
+                    // live region = this session's text only
+                    self.replace_from(self.session_start, &t);
                 }
                 Ev::Final(t) => {
                     if !t.is_empty() {
-                        self.text = t;
+                        self.replace_from(self.session_start, &t);
                     }
                     self.done = true;
                 }
@@ -131,7 +155,7 @@ impl Capture {
                 c.stdin.as_mut().unwrap().write_all(text.as_bytes())?;
                 c.wait()
             });
-        self.copied = match res {
+        let ok = match res {
             Ok(s) if s.success() => true,
             _ => Command::new("xclip")
                 .args(["-selection", "clipboard", "-quiet"])
@@ -144,7 +168,11 @@ impl Capture {
                 .map(|s| s.success())
                 .unwrap_or(false),
         };
-        self.status = if self.copied {
+        self.copied = ok;
+        if ok {
+            self.copied_at = Some(std::time::Instant::now());
+        }
+        self.status = if ok {
             "copied — paste with Ctrl+V".into()
         } else {
             "CLIPBOARD FAILED — text is still here".into()
@@ -171,19 +199,25 @@ impl eframe::App for Capture {
             }
         }
 
-        // keyboard: Esc = close; Ctrl+Shift+C / Ctrl+C = copy+close
+        // keyboard: Esc = close; Ctrl+C = copy (toast, then auto-close).
+        // CRITICAL: send_viewport_cmd/input_mut must NEVER be called inside
+        // ctx.input() — nested read->write lock = deadlock (the v0.2.15
+        // Esc-freeze: window mapped, process alive, event loop frozen).
+        let mut want_esc = false;
         let mut want_copy = false;
         ctx.input(|i| {
-            if i.key_pressed(egui::Key::Escape) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            want_esc = i.key_pressed(egui::Key::Escape);
             if i.key_pressed(egui::Key::C)
                 && (i.modifiers.ctrl || i.modifiers.command)
             {
                 want_copy = true;
             }
         });
-        if want_copy {
+        if want_esc {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if want_copy && self.copied_at.is_none() {
             self.copy_to_clipboard();
         }
 
@@ -265,9 +299,32 @@ impl eframe::App for Capture {
                 });
             });
 
-        // auto-close after a successful copy: focus returns to the app
-        if self.copied {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // copy toast: ~1 s of confirmation, then the window closes itself
+        // and GNOME restores focus to the previous window (ready Ctrl+V)
+        if let Some(at) = self.copied_at {
+            egui::Area::new(egui::Id::new("toast"))
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, -20.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgba_premultiplied(
+                            24, 66, 46, 246))
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(16, 11))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("✓ Copied to clipboard")
+                                    .size(16.0)
+                                    .color(egui::Color32::from_rgb(
+                                        205, 255, 222)),
+                            );
+                        });
+                });
+            if at.elapsed() >= std::time::Duration::from_millis(1000) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
 
         // repaint while live; idle cheap once final
@@ -351,4 +408,61 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(Capture::new(rx)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cap() -> Capture {
+        let (_tx, rx) = channel::<Ev>();
+        Capture::new(rx)
+    }
+
+    #[test]
+    fn append_across_sessions() {
+        let (tx, rx) = channel::<Ev>();
+        let mut c = Capture::new(rx);
+        // session 1
+        c.text = "привет мир".into(); // as a final would leave it
+        c.done = true;
+        // session 2 partial: must APPEND after a space, keep session 1
+        let _ = tx.send(Ev::Partial("как дела".into()));
+        c.drain();
+        assert_eq!(c.text, "привет мир как дела");
+        // session 2 grows: only the live region updates
+        let _ = tx.send(Ev::Partial("как дела хорошо".into()));
+        c.drain();
+        assert_eq!(c.text, "привет мир как дела хорошо");
+        // session 2 final
+        let _ = tx.send(Ev::Final("как дела отлично".into()));
+        c.drain();
+        assert_eq!(c.text, "привет мир как дела отлично");
+        assert!(c.done);
+    }
+
+    #[test]
+    fn boundary_guard_no_panic() {
+        let (tx, rx) = channel::<Ev>();
+        let mut c = Capture::new(rx);
+        // simulate a user typing mid-session so session_start lands on a
+        // byte offset inside a multibyte char (the crash the guard prevents)
+        c.text = "кот".into(); // 6 bytes
+        c.session_start = 1; // mid-о — NOT a char boundary
+        let _ = tx.send(Ev::Partial("пёс".into()));
+        c.drain(); // must not panic
+        // clamped back to a boundary (0), live region replaced
+        assert_eq!(c.text, "пёс");
+    }
+
+    #[test]
+    fn no_trailing_space_double() {
+        let (tx, rx) = channel::<Ev>();
+        let mut c = Capture::new(rx);
+        c.text = "фраза ".into(); // already ends with space
+        c.done = true;
+        let _ = tx.send(Ev::Partial("продолжение".into()));
+        c.drain();
+        assert_eq!(c.text, "фраза продолжение"); // single space
+    }
 }
