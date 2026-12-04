@@ -58,11 +58,17 @@ The latest published tag works too (reinstall manually to update):
 git+https://github.com/DirectX/bivox.git#v0.2.21&path:dsh-plugin
 ```
 
-Copy-paste ready, pinned to the v0.2.21 commit (enables the **Update** button):
+Copy-paste ready, pinned to the v0.2.26 commit (enables the **Update** button):
 
 ```
-git+https://github.com/DirectX/bivox.git#6c58ffc1e885046618c311f6506d8780927d6bac&path:dsh-plugin
+git+https://github.com/DirectX/bivox.git#c211ccd323cd24b3af7cb7c3e9fbe765bdd25099&path:dsh-plugin
 ```
+
+**Prerequisites on the DSH host machine:** `git` and `pnpm` on PATH — DSH
+installs bundles through pnpm, and for git specs it first runs
+`git ls-remote https://github.com/DirectX/bivox`. A missing tool or a
+GitHub-blocked network fails with the generic "installation failed" notice
+(see Troubleshooting).
 
 > Pin a **full 40-character commit** if you want the **Update** button in the
 > Plugins page to work for this bundle — branch/tag specs install fine but
@@ -131,6 +137,18 @@ curl -s localhost:<DSH_PORT>/bivox/ping | python3 -m json.tool
 - **404 on /bivox/ping but /bivox/session works** → an older bundle's host
   half is loaded in the running process: after updating the bundle, **restart
   DSH** (host plugin code loads once; the page reload alone is not enough).
+- **Install fails with a git/pnpm error** → on the DSH host check:
+  `command -v git pnpm` (pnpm ships with `npm i -g pnpm`), and
+  `git ls-remote https://github.com/DirectX/bivox HEAD` for network access.
+  Behind a proxy, pnpm needs it configured (`pnpm config set https-proxy …`).
+- **No GitHub access (install offline):** copy or clone the repo onto the DSH
+  host, then install by local link — **Plugins → Add plugin**:
+
+  ```
+  link:/absolute/path/to/bivox/dsh-plugin
+  ```
+
+  (or the agent: `install_bundle` with that directory as target).
 - **Button turns to "BiVox", no error, no text ever** → you are speaking to
   the wrong machine's microphone (see "Which microphone?" above). If DSH must
   run elsewhere, forward the BiVox sockets to it instead of the web port:
