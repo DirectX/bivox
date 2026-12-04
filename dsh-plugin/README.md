@@ -34,6 +34,13 @@ browser (DSH page) ──SSE/POST──> DSH host ──bus.sock/core.sock──
 * BiVox **≥ 0.2.21** installed and running (`bivox-ctl status` →
   `claimed` field present) **on the machine that runs the DSH host** — the
   plugin talks to the local BiVox sockets, not to your laptop's.
+* **Which microphone?** The one on the **DSH host machine**. The browser
+  never records audio: the button only commands the local BiVox daemon.
+  Typical trap: DSH on a server, laptop as terminal (`ssh -L` port forward) —
+  the button works, the session starts, and **nothing is ever recognized**
+  because the server's microphone (or lack of it) is what gets listened to.
+  Run DSH on the machine you actually speak into — or forward the BiVox
+  sockets the other way (see Troubleshooting).
 * A browser that allows `EventSource` from the DSH origin (any modern one).
 
 ## Install (direct git link)
@@ -121,6 +128,15 @@ curl -s localhost:<DSH_PORT>/bivox/ping | python3 -m json.tool
 - `"bus": {"err": "ENOENT"}` → the ASR worker is down (`bivox-ctl doctor`).
 - **Connection refused** → wrong port/URL: the page you are on is not the
   DSH server you think it is.
+- **404 on /bivox/ping but /bivox/session works** → an older bundle's host
+  half is loaded in the running process: after updating the bundle, **restart
+  DSH** (host plugin code loads once; the page reload alone is not enough).
+- **Button turns to "BiVox", no error, no text ever** → you are speaking to
+  the wrong machine's microphone (see "Which microphone?" above). If DSH must
+  run elsewhere, forward the BiVox sockets to it instead of the web port:
+  from the machine with the mic, `ssh -R /run/user/1000/bivox/bus.sock:/run/user/1000/bivox/bus.sock -R /run/user/1000/bivox/core.sock:/run/user/1000/bivox/core.sock <dsh-host>`
+  (same username on both sides), then the plugin on the DSH host records
+  your local microphone through the tunnel.
 
 ## Limitations (honest list)
 
