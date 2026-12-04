@@ -192,8 +192,8 @@ impl eframe::App for Capture {
             .frame(
                 egui::Frame::new()
                     .fill(panel_fill)
-                    .corner_radius(14.0)
-                    .inner_margin(14.0),
+                    .corner_radius(18.0)
+                    .inner_margin(18.0),
             )
             .show(ctx, |ui| {
                 // header: state line
@@ -216,17 +216,23 @@ impl eframe::App for Capture {
                 });
                 ui.add_space(6.0);
 
-                // the big field: editable (fix a word before pasting)
+                // the big field: editable (fix a word before pasting).
+                // extreme_bg_color is TextEdit's frame background — lift it
+                // off the panel fill so the field reads as a distinct surface
+                ui.visuals_mut().extreme_bg_color =
+                    egui::Color32::from_rgb(38, 43, 68);
                 let avail = ui.available_size();
+                // reserve exactly the button row (34) + its gap (10): the row
+                // then lands flush against the bottom padding
                 ui.add_sized(
-                    [avail.x, (avail.y - 84.0).max(60.0)],
+                    [avail.x, (avail.y - 44.0).max(60.0)],
                     egui::TextEdit::multiline(&mut self.text)
                         .font(egui::FontId::proportional(21.0))
                         .desired_width(f32::INFINITY)
                         .frame(true),
                 );
 
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let copy = ui.add(
                         egui::Button::new(
