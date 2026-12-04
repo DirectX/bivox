@@ -368,6 +368,154 @@ for u, was in pre_active.items():
     if was:
         subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
 
-print(f"\n=== capture test: {11 - fails}/11 PASS ===")
+# ------------------------------------------------- 7) exit 3 also opens
+# dead watcher / ambiguous focus: the patcher cannot resolve a target and
+# exits 3 (NOT the decisive 5) — v0.2.26: capture must still open, otherwise
+# the dictation lands nowhere (the exact nuc symptom)
+CAPTURE_MARKER.unlink(missing_ok=True)
+PATCHER3 = RT / "patcher3.py"
+PATCHER3.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(3)\n")
+PATCHER3.chmod(0o755)
+CONFIG3 = RT / "config3.toml"
+CONFIG3.write_text(f"""[core]
+ptt_mode = "auto"
+autostart_patcher = "auto"
+patcher_python = "/usr/bin/python3"
+patcher_script = "{PATCHER3}"
+worker_backend = "rust"
+worker_binary = "{FAKE_WORKER}"
+""")
+(RT / "focus.json").unlink(missing_ok=True)  # no hint at all
+(RT / "core.sock").unlink(missing_ok=True)
+core5 = subprocess.Popen([str(CORE2), "--no-spawn", "--config", str(CONFIG3)],
+                         env=env, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+worker5 = None
+try:
+    for _ in range(60):
+        if (RT / "core.sock").exists():
+            break
+        time.sleep(0.1)
+    worker5 = subprocess.Popen(["/usr/bin/python3", str(FAKE_WORKER)],
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    for _ in range(60):
+        if (RT / "bus.sock").exists():
+            break
+        time.sleep(0.1)
+    time.sleep(1.2)
+    subprocess.run([str(BIN / "bivox-ctl"), "start"], env=env,
+                   capture_output=True, timeout=10)
+    opened3 = False
+    for _ in range(60):
+        if CAPTURE_MARKER.exists():
+            opened3 = True
+            break
+        time.sleep(0.1)
+    check(opened3, "patcher exit 3 (unresolvable) opens capture too")
+finally:
+    core5.kill(); core5.wait()
+    if worker5:
+        worker5.kill(); worker5.wait()
+    subprocess.run(["pkill", "-9", "-f", str(RT / "fake_worker")],
+                   capture_output=True)
+    subprocess.run(["pkill", "-9", "-f", str(RT / "bivox-capture")],
+                   capture_output=True)
+for u, was in pre_active.items():
+    if was:
+        subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
+
+# ------------------------------------------- 8) claim watchdog + takeover
+# claimed session with NO speech must release itself (env timeout 1 s);
+# a hotkey press during a claimed session must take the desktop over:
+# fresh session claimed=false + patcher spawn (fake patcher exits 5 ->
+# capture marker is the proof the unclaimed path ran)
+CAPTURE_MARKER.unlink(missing_ok=True)
+PATCHER_MARKER.unlink(missing_ok=True)
+(RT / "focus.json").unlink(missing_ok=True)
+(RT / "core.sock").unlink(missing_ok=True)
+# CONFIG4: like CONFIG2 but the patcher MARKS its spawn (CONFIG2's slow
+# patcher sleeps silently — the marker assertion needs FAKE_PATCHER)
+CONFIG4 = RT / "config4.toml"
+CONFIG4.write_text(f"""[core]
+ptt_mode = "auto"
+autostart_patcher = "auto"
+patcher_python = "/usr/bin/python3"
+patcher_script = "{FAKE_PATCHER}"
+worker_backend = "rust"
+worker_binary = "{FAKE_WORKER}"
+""")
+core6 = subprocess.Popen([str(CORE2), "--no-spawn", "--config", str(CONFIG4)],
+                         env={**env, "BIVOX_CLAIM_TIMEOUT_S": "3"},
+                         stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+worker6 = None
+try:
+    for _ in range(60):
+        if (RT / "core.sock").exists():
+            break
+        time.sleep(0.1)
+    worker6 = subprocess.Popen(["/usr/bin/python3", str(FAKE_WORKER)],
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    for _ in range(60):
+        if (RT / "bus.sock").exists():
+            break
+        time.sleep(0.1)
+    time.sleep(1.2)
+
+    def ctl_sock(op, extra=None):
+        sk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sk.connect(str(RT / "core.sock"))
+        req = {"op": op}
+        if extra:
+            req.update(extra)
+        sk.sendall((json.dumps(req) + "\n").encode())
+        sk.settimeout(5)
+        buf = b""
+        while b"\n" not in buf:
+            d = sk.recv(65536)
+            if not d:
+                break
+            buf += d
+        sk.close()
+        return json.loads(buf.split(b"\n", 1)[0])
+
+    ctl_sock("start", {"claim": True})
+    claimed_seen = False
+    for _ in range(20):
+        if ctl_sock("status").get("state", {}).get("claimed") is True:
+            claimed_seen = True
+            break
+        time.sleep(0.1)
+    check(claimed_seen, "watchdog: claimed started")
+    time.sleep(3.6)  # env timeout 3 s + tick margin
+    st = ctl_sock("status")
+    check(st.get("state", {}).get("claimed") is False,
+          "watchdog releases an idle claim (no speech)")
+    check(st.get("state", {}).get("state") in ("idle", "worker down"),
+          f"watchdog left FSM sane ({st['state']['state']})")
+    # hotkey takeover: claim again, then press — must become UNCLAIMED and
+    # spawn the patcher (marker proves the unclaimed path)
+    ctl_sock("start", {"claim": True})
+    ctl_sock("hotkey_down")
+    time.sleep(1.2)
+    st = ctl_sock("status")
+    check(st.get("state", {}).get("claimed") is False,
+          "hotkey takes over the claimed session")
+    check(PATCHER_MARKER.exists(),
+          "takeover spawns the patcher (desktop path active)")
+finally:
+    core6.kill(); core6.wait()
+    if worker6:
+        worker6.kill(); worker6.wait()
+    subprocess.run(["pkill", "-9", "-f", str(RT / "fake_worker")],
+                   capture_output=True)
+    subprocess.run(["pkill", "-9", "-f", str(RT / "bivox-capture")],
+                   capture_output=True)
+for u, was in pre_active.items():
+    if was:
+        subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
+
+print(f"\n=== capture test: {16 - fails}/16 PASS ===")
 shutil.rmtree(RT, ignore_errors=True)
 sys.exit(0 if fails == 0 else 1)

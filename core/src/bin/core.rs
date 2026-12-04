@@ -513,6 +513,7 @@ struct Daemon {
     speech_at: Option<Instant>,
     release_ok: bool,
     claimed: bool,        // D-031: a plugin backend owns the current session
+    claimed_at: Option<Instant>,
     ended_at: Option<Instant>,
     restart_pending: Option<Instant>,
     // v0.2.9: budget exhaustion is NOT terminal. Degrade to a slow retry
@@ -574,6 +575,7 @@ impl Daemon {
         self.speech_at = None;
         self.release_ok = false;
         self.claimed = claim;
+        self.claimed_at = if claim { Some(Instant::now()) } else { None };
         if self.bus.alive.load(std::sync::atomic::Ordering::Relaxed) {
             self.send_session("start");
             self.st = St::Listening;
@@ -822,6 +824,7 @@ impl Daemon {
                 self.speech_at = None;
                 self.release_ok = false;
                 self.claimed = false; // D-031: session over — injection re-enabled
+                self.claimed_at = None;
                 self.refresh_tray();
             }
             InMsg::W(WMsg::Vad { prob, active, .. }) => {
@@ -861,6 +864,19 @@ impl Daemon {
             "toggle" => self.toggle(mode_of(&req.mode)),
             // Right-Alt hotkey daemon (bivox-hotkey, D-010) — mode semantics D-009
             "hotkey_down" => match self.st {
+                St::Listening | St::Speaking if self.claimed => {
+                    // D-033: the desktop outranks the plugin — the user
+                    // pressed Right-Alt in a normal app while a claimed
+                    // (browser) session idled. Cancel it and start a fresh
+                    // UNCLAIMED session now, so this very press dictates
+                    // (previously it was swallowed as a mere stop).
+                    self.note("hotkey: taking over claimed session");
+                    self.send_session("cancel");
+                    let m = std::env::var("BIVOX_PTT_MODE")
+                        .map(|v| mode_of(&Some(v)))
+                        .unwrap_or(Mode::Auto);
+                    self.start(m);
+                }
                 St::Listening | St::Speaking => {
                     if self.mode == Mode::Auto {
                         self.send_session("stop"); // re-press = commit now
@@ -1007,13 +1023,35 @@ impl Daemon {
             self.release_ok = true;
             self.note("release-OK: key may be released, recording continues");
         }
+        // D-033: a claimed session that never heard a word (browser tab
+        // vanished after POST start, user clicked and walked away) must not
+        // hold the desktop hostage: no partial within the timeout -> cancel.
+        if self.claimed && self.speech_at.is_none() {
+            let to = std::env::var("BIVOX_CLAIM_TIMEOUT_S").ok()
+                .and_then(|v| v.parse::<u64>().ok()).unwrap_or(20);
+            if self.claimed_at.map_or(false, |at| at.elapsed() >= Duration::from_secs(to))
+                && matches!(self.st, St::Listening | St::Speaking)
+            {
+                self.note("claimed session idle — releasing claim (cancel)");
+                self.send_session("cancel");
+                self.claimed = false;
+                self.claimed_at = None;
+                self.st = St::Idle;
+                self.text.clear();
+                self.refresh_tray();
+            }
+        }
         // patcher exits on asr.final by itself; exit 5 = DECISIVE refusal
         // (D-026): the focused app has no editable a11y tree — open the
         // universal capture window so the dictation is never lost
         if let Some(code) = self.patch_sup.poll_death() {
             match code {
-                Some(5) => {
-                    self.note("injector refused — opening capture window");
+                // 5 = decisive refusal; 3 = app unresolvable (watcher dead,
+                // ambiguous focus); 4 = app has no EditableText. All three
+                // mean "nowhere to inject" — the fallback pad keeps the
+                // dictation (v0.2.26: nuc ran into 3 with a hung watcher)
+                Some(3) | Some(4) | Some(5) => {
+                    self.note(&format!("injector exit {code:?} — opening capture window"));
                     self.spawn_capture();
                 }
                 Some(0) => {
@@ -1215,6 +1253,7 @@ fn main() -> ExitCode {
         speech_at: None,
         release_ok: false,
         claimed: false,
+        claimed_at: None,
         ended_at: None,
         restart_pending: None,
         slow_retry_at: None,
@@ -1247,7 +1286,7 @@ fn main() -> ExitCode {
 
     let mut quit = false;
     while !quit {
-        match d.ev_rx.recv_timeout(Duration::from_millis(50)) {
+        match d.ev_rx.recv_timeout(Duration::from_millis(15)) {
             Ok(ev) => {
                 d.on_ev(ev);
                 while let Ok(ev) = d.ev_rx.try_recv() {

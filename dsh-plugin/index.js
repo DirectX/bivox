@@ -11,6 +11,7 @@
  * through the host's own inputActions API).
  *
  * Routes:
+ *   GET  <prefix>/ping     JSON diagnostics (sockets, reachability, uid)
  *   GET  <prefix>/stream   SSE: every bus NDJSON message as a `data:` line
  *   POST <prefix>/session  {"op":"start"|"stop"|"cancel","mode":"auto"|"hold"}
  *
@@ -138,6 +139,48 @@ function streamHandler(busPath, corePath, req, res) {
   })
 }
 
+/** GET: diagnostics — route presence, socket paths, reachability. */
+function pingHandler(busPath, corePath, req, res) {
+  if (req.method !== 'GET') {
+    res.writeHead(405, { allow: 'GET' })
+    return res.end()
+  }
+  const probe = (path, cb) => {
+    let c
+    try {
+      c = createConnection({ path })
+    } catch (e) {
+      return cb({ reachable: false, err: String((e && e.code) || e) })
+    }
+    const t = setTimeout(() => {
+      try { c.destroy() } catch {}
+      cb({ reachable: false, err: 'timeout' })
+    }, 1500)
+    c.on('error', (e) => {
+      clearTimeout(t)
+      cb({ reachable: false, err: String((e && e.code) || e) })
+    })
+    c.on('connect', () => {
+      clearTimeout(t)
+      try { c.destroy() } catch {}
+      cb({ reachable: true })
+    })
+  }
+  probe(busPath, (bus) => {
+    probe(corePath, (core) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        ok: bus.reachable && core.reachable,
+        plugin: '0.2.0',
+        host_user: typeof process.getuid === 'function' ? process.getuid() : null,
+        xdg_runtime: process.env.XDG_RUNTIME_DIR || null,
+        bus: { path: busPath, ...bus },
+        core: { path: corePath, ...core },
+      }))
+    })
+  })
+}
+
 /** POST a claimed session command to core. */
 function sessionHandler(corePath, req, res) {
   if (req.method !== 'POST') {
@@ -191,6 +234,14 @@ export function apply(ctx, config) {
       handler: (req, res) => streamHandler(bus, core, req, res),
     }),
     'bivox: SSE stream route',
+  )
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: prefix + '/ping',
+      handler: (req, res) => pingHandler(bus, core, req, res),
+    }),
+    'bivox: ping route',
   )
   ctx.effect(
     () => ctx.webServer.register({

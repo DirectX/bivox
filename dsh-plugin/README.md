@@ -102,6 +102,26 @@ events, and cannot touch files or the shell.
    works while the browser window is focused — it starts the same claimed
    session, and the final still lands in the draft.
 
+## Troubleshooting
+
+The button **keeps** its error (⚠) until you click again — read it, it names
+the exact failure. Quick checks from a terminal on the DSH host:
+
+```bash
+curl -s localhost:<DSH_PORT>/bivox/ping | python3 -m json.tool
+```
+
+- **HTML instead of JSON** → the plugin's host half is not loaded: the bundle
+  is not installed/enabled, or DSH runs an older bundle copy — reinstall/update
+  (Plugins → the bundle → Update, or re-run install with a newer pinned spec).
+- `"ok": false, "core": {"err": "ENOENT"}` → `bivox-core` is not running as
+  this user, or DSH runs under a different `XDG_RUNTIME_DIR`/uid than BiVox
+  (ping prints both — a DSH started from SSH/systemd as another user is the
+  classic case). Run DSH from your desktop session.
+- `"bus": {"err": "ENOENT"}` → the ASR worker is down (`bivox-ctl doctor`).
+- **Connection refused** → wrong port/URL: the page you are on is not the
+  DSH server you think it is.
+
 ## Limitations (honest list)
 
 * One browser tab per session claim: two tabs both clicking 🎤 share one

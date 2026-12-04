@@ -52,13 +52,39 @@ window.__ModuleLoader__.load({
         setNote(message)
         setPhase('error')
         if (onActiveChange) onActiveChange(false)
-        setTimeout(() => { setPhase('idle'); setNote('') }, 2600)
+        // v0.2.26: the error STAYS (until the next click) — field reports
+        // showed a 2.6 s flash is impossible to read while dictating
       }, [onActiveChange])
 
-      const start = React.useCallback(() => {
+      const begin = React.useCallback(async () => {
         setNote('')
         setPhase('connecting')
         if (onActiveChange) onActiveChange(true)
+        // v0.2.26 pre-flight: /ping distinguishes the three failure worlds
+        // that all looked like "nothing happens" on the nuc box:
+        //   - fetch itself fails        -> DSH server unreachable (wrong page?)
+        //   - reply is not JSON (HTML)  -> SPA fallback: the plugin's HOST
+        //     half is not loaded (old bundle, not installed, or not enabled)
+        //   - JSON ok:false             -> loaded, but a BiVox socket is
+        //     unreachable: names the path + uid + XDG_RUNTIME_DIR — the
+        //     classic case is DSH running as another user than bivox-core
+        let ping
+        try {
+          const r = await fetch(PREFIX + '/ping', { cache: 'no-store' })
+          ping = await r.json().catch(() => null)
+          if (!ping) {
+            return fail('plugin host not loaded in DSH — reinstall/update the bundle')
+          }
+          if (!ping.ok) {
+            const which = !ping.bus.reachable ? 'bus (' + ping.bus.path + ': ' + ping.bus.err + ')'
+              : !ping.core.reachable ? 'core (' + ping.core.path + ': ' + ping.core.err + ')' : '?'
+            return fail('bridge cannot reach bivox: ' + which
+              + (ping.host_user != null ? ' [host uid ' + ping.host_user
+                 + ', XDG_RUNTIME_DIR ' + (ping.xdg_runtime || 'unset') + ']' : ''))
+          }
+        } catch {
+          return fail('no /bivox route on this DSH server — plugin not installed/enabled')
+        }
         // stream FIRST so no early partial is lost, then claim-start
         let es
         try {
@@ -112,14 +138,14 @@ window.__ModuleLoader__.load({
       }, [inputActions, onActiveChange, fail])
 
       const onClick = () => {
-        if (!liveRef.current) start()
+        if (!liveRef.current) begin()
         else teardown(true)
       }
 
       const recording = phase === 'connecting' || phase === 'live'
       const label = phase === 'connecting' ? 'BiVox…'
         : phase === 'live' ? 'BiVox ● stop'
-        : phase === 'error' ? (note || 'BiVox')
+        : phase === 'error' ? '⚠ BiVox'
         : '🎤 BiVox'
 
       return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
@@ -146,6 +172,14 @@ window.__ModuleLoader__.load({
           }, phase === 'live' ? '●' : '○') : null,
           label,
         ),
+        phase === 'error' && note
+          ? h('span', {
+              role: 'alert',
+              style: { fontSize: 12, color: '#e5484d', maxWidth: 420,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+              title: note,
+            }, note)
+          : null,
         phase === 'live' && preview
           ? h('span', {
               role: 'status',

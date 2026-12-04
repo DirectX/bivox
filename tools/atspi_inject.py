@@ -189,6 +189,10 @@ def watch_loop():
     from gi.repository import GLib
     path = watch_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    for stray in os.listdir(os.path.dirname(path)):
+        if stray.startswith(os.path.basename(path) + ".") and stray.endswith(".tmp"):
+            try: os.unlink(os.path.join(os.path.dirname(path), stray))
+            except OSError: pass
     state = {"last_editable": None, "last_any": None, "edit_cache": {}}
     state_lock = threading.Lock()
     # async injectability cache: ONE background scan_apps per unseen app
@@ -217,10 +221,14 @@ def watch_loop():
             la = state.get("last_any") or {}
             if la.get("app") and "editable" not in la and la["app"] in cache:
                 state["last_any"] = {**la, "editable": cache[la["app"]]}
-            tmp = path + ".tmp"
+            tmp = f"{path}.{os.getpid()}.tmp"
             with open(tmp, "w") as f:
                 json.dump(state, f)
             os.replace(tmp, path)
+
+    def on_idle_refresh():
+        refresh_cache()
+        return False  # one-shot
 
     def cb(event):
         try:
@@ -239,12 +247,14 @@ def watch_loop():
             if role in EDIT_ROLES_G:
                 state["last_editable"] = entry    # sticky memory of last text target
             with state_lock:
-                tmp = path + ".tmp"
+                tmp = f"{path}.{os.getpid()}.tmp"
                 with open(tmp, "w") as f:
                     json.dump(state, f)
                 os.replace(tmp, path)
             if not known:
-                threading.Thread(target=refresh_cache, daemon=True).start()
+                # MAIN-LOOP scan (idle_add), never a second thread: pyatspi
+                # tree walks collide with the event loop and hang the watcher
+                GLib.idle_add(on_idle_refresh)
         except Exception:
             pass
         return False

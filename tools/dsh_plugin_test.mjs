@@ -62,7 +62,7 @@ const ctx = {
   effect(fn, name) { effects.push(fn); fn() }, // cordis runs effects on setup
 }
 mod.apply(ctx, { route_prefix: '/bivox', bus_sock: BUS, core_sock: CORE })
-assert.equal(routes.size, 2, 'two routes registered')
+assert.equal(routes.size, 3, 'three routes registered (stream, session, ping)')
 
 const http = createServer((req, res) => {
   const path = new URL(req.url, 'http://x').pathname
@@ -80,6 +80,31 @@ const check = (cond, label) => {
   if (!cond) fails++
 }
 
+// 0) ping: healthy sockets
+{
+  const r = await fetch(`${base}/bivox/ping`)
+  const v = await r.json()
+  check(r.status === 200 && v.ok && v.bus.reachable && v.core.reachable
+    && typeof v.plugin === 'string',
+    `ping healthy (plugin ${v.plugin}, uid ${v.host_user})`)
+}
+// 0b) ping: dead bus reports it
+{
+  const routes3 = new Map()
+  const ctx3 = { webServer: { register(r) { routes3.set(r.path, r.handler); return () => {} } }, effect(fn) { fn() } }
+  mod.apply(ctx3, { route_prefix: '/b3', bus_sock: join(RT, 'nope.sock'), core_sock: CORE })
+  const http3 = createServer((req, res) => {
+    const h = routes3.get('/b3/ping')
+    if (h) return h(req, res)
+    res.writeHead(404); res.end()
+  })
+  await new Promise(r => http3.listen(0, '127.0.0.1', r))
+  const r3 = await fetch(`http://127.0.0.1:${http3.address().port}/b3/ping`)
+  const v3 = await r3.json()
+  check(r3.status === 200 && !v3.ok && v3.bus.reachable === false
+    && v3.core.reachable === true, 'ping names the dead socket (bus)')
+  http3.close()
+}
 // 1) session start posts claim=true
 {
   const r = await fetch(`${base}/bivox/session`, {

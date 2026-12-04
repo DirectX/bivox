@@ -173,7 +173,11 @@ pub fn spawn_ctrl(ops_tx: Sender<CtrlReq>, snapshot: Arc<Mutex<Value>>) -> PathB
             if let (Some(line), Some(mut peer)) = (line, peer) {
                 if let Ok(req) = serde_json::from_str::<CtrlReq>(&line) {
                     let _ = ops_tx.send(req);
-                    thread::sleep(Duration::from_millis(10));
+                    // v0.2.26: the main loop polls ops every 15 ms now —
+                    // wait past one poll so the reply snapshot reflects THIS
+                    // op (the old 10 ms raced it: `bivox-ctl start claim=true`
+                    // sometimes answered claimed:false before processing)
+                    thread::sleep(Duration::from_millis(25));
                     let snap = snapshot.lock().unwrap().clone();
                     let _ = writeln!(peer, "{}", json!({ "ok": true, "state": snap }));
                 } else {
