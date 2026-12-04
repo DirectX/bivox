@@ -199,29 +199,25 @@ impl eframe::App for Capture {
             }
         }
 
-        // keyboard: Esc = close; Ctrl+C = copy (toast, then auto-close).
+        // keyboard: Esc = close; Enter = copy-all + close (only when the
+        // text field is NOT focused — inside the field Enter stays a native
+        // newline, and Ctrl+C stays native copy-of-selection, v0.2.18).
         // CRITICAL: send_viewport_cmd/input_mut must NEVER be called inside
         // ctx.input() — nested read->write lock = deadlock (the v0.2.15
         // Esc-freeze: window mapped, process alive, event loop frozen).
         let mut want_esc = false;
-        let mut want_copy = false;
+        let mut want_enter = false;
         ctx.input(|i| {
             want_esc = i.key_pressed(egui::Key::Escape);
-            if i.key_pressed(egui::Key::C)
-                && (i.modifiers.ctrl || i.modifiers.command)
-            {
-                want_copy = true;
-            }
+            want_enter = i.key_pressed(egui::Key::Enter);
         });
         if want_esc {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if want_copy && self.copied_at.is_none() {
-            self.copy_to_clipboard();
-        }
 
         let panel_fill = egui::Color32::from_rgba_premultiplied(16, 18, 32, 235);
+        let mut field_focused = false;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -232,7 +228,7 @@ impl eframe::App for Capture {
             .show(ctx, |ui| {
                 // header: state line
                 let (dot, hint, col) = if self.done {
-                    ("●", "dictation finished — copy & paste",
+                    ("●", "Enter = copy & close · click field to edit",
                      egui::Color32::from_rgb(60, 200, 120))
                 } else if self.text.is_empty() {
                     ("○", "listening… speak now",
@@ -258,13 +254,14 @@ impl eframe::App for Capture {
                 let avail = ui.available_size();
                 // reserve exactly the button row (34) + its gap (10): the row
                 // then lands flush against the bottom padding
-                ui.add_sized(
+                let resp = ui.add_sized(
                     [avail.x, (avail.y - 44.0).max(60.0)],
                     egui::TextEdit::multiline(&mut self.text)
                         .font(egui::FontId::proportional(21.0))
                         .desired_width(f32::INFINITY)
                         .frame(true),
                 );
+                field_focused = resp.has_focus();
 
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -298,6 +295,11 @@ impl eframe::App for Capture {
                     }
                 });
             });
+
+        // Enter with the field unfocused: copy the whole buffer + close
+        if want_enter && !field_focused && self.copied_at.is_none() {
+            self.copy_to_clipboard();
+        }
 
         // copy toast: ~1 s of confirmation, then the window closes itself
         // and GNOME restores focus to the previous window (ready Ctrl+V)
