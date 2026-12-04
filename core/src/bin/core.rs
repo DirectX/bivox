@@ -566,6 +566,10 @@ impl Daemon {
             self.st = St::Listening;
             self.note(&format!("session start mode={m:?}"));
             self.spawn_patcher();
+            if self.focus_not_injectable() {
+                self.note("focus hint: not injectable — capture pre-opened");
+                self.spawn_capture();
+            }
         } else {
             self.st = St::WorkerDown;
             self.note("cannot start: worker bus down");
@@ -599,6 +603,36 @@ impl Daemon {
         let args = vec![self.injector_script(), "--watch".into()];
         self.watch_sup.start_cmd(&py, &args, &self.runs_dir(), "watcher");
         self.note("focus watcher spawned");
+    }
+
+    /// D-029: the persistent focus watcher caches per-app injectability
+    /// (edit_cache). If the CURRENT focus is a known non-injectable app,
+    /// open the capture window at session start — the user sees it within
+    /// ~0.5 s instead of waiting for the patcher to refuse after the first
+    /// partial (~2-3 s). The patcher still runs; if it injects anyway
+    /// (stale cache), its exit 0 closes this window — racing is safe.
+    fn focus_not_injectable(&self) -> bool {
+        let path = runtime_dir("focus.json");
+        let Ok(raw) = std::fs::read_to_string(&path) else { return false };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
+        let Some(la) = v.get("last_any").filter(|e| !e.is_null()) else { return false };
+        // freshness: same 90 s window the injector uses
+        let fresh = la.get("ts").and_then(|x| x.as_f64())
+            .map(|ts| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                now - ts < 90.0
+            })
+            .unwrap_or(false);
+        if !fresh {
+            return false;
+        }
+        match la.get("app").and_then(|a| a.as_str()) {
+            Some(app) => v.get("edit_cache").and_then(|c| c.get(app))
+                .and_then(|b| b.as_bool()) == Some(false),
+            None => false,
+        }
     }
 
     fn spawn_capture(&mut self) {

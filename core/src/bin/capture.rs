@@ -23,6 +23,7 @@ use std::thread;
 use serde_json::Value;
 
 enum Ev {
+    Up,           // bus connected (reader thread attached)
     Partial(String),
     Final(String),
     BusGone,
@@ -37,6 +38,7 @@ fn bus_reader(tx: std::sync::mpsc::Sender<Ev>) {
     // retry briefly to survive the connect race after worker restarts
     for _ in 0..50 {
         if let Ok(stream) = std::os::unix::net::UnixStream::connect(bus_sock()) {
+            let _ = tx.send(Ev::Up);
             let mut rd = BufReader::new(stream);
             let mut line = String::new();
             loop {
@@ -85,6 +87,8 @@ struct Capture {
     done: bool, // asr.final received; next partial starts a new session
     copied: bool,
     copied_at: Option<std::time::Instant>, // toast, then auto-close
+    connected: bool,  // bus reader attached (else: connecting badge, D-029)
+    t0: std::time::Instant,
     sized: bool,
     status: String, // transient footer note
 }
@@ -92,8 +96,8 @@ struct Capture {
 impl Capture {
     fn new(rx: Receiver<Ev>) -> Self {
         Self { rx, text: String::new(), session_start: 0, done: false,
-               copied: false, copied_at: None, sized: false,
-               status: String::new() }
+               copied: false, copied_at: None, connected: false, sized: false,
+               t0: std::time::Instant::now(), status: String::new() }
     }
 
     /// Replace the live-session region [from..] with `t`, clamping `from` to
@@ -111,6 +115,7 @@ impl Capture {
     fn drain(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
+                Ev::Up => self.connected = true,
                 Ev::Partial(t) => {
                     if self.done {
                         // new session: keep everything written so far,
@@ -132,6 +137,7 @@ impl Capture {
                     self.done = true;
                 }
                 Ev::BusGone => {
+                    self.connected = false;
                     if self.status.is_empty() {
                         self.status = "bus closed — text kept".into();
                     }
@@ -230,6 +236,9 @@ impl eframe::App for Capture {
                 let (dot, hint, col) = if self.done {
                     ("●", "Enter = copy & close · click field to edit",
                      egui::Color32::from_rgb(60, 200, 120))
+                } else if !self.connected {
+                    ("◌", "connecting to bivox…",
+                     egui::Color32::from_rgb(76, 158, 250))
                 } else if self.text.is_empty() {
                     ("○", "listening… speak now",
                      egui::Color32::from_rgb(76, 158, 250))
@@ -297,6 +306,22 @@ impl eframe::App for Capture {
                 });
             });
 
+        // D-029 feedback: while the bus reader has not attached, paint a
+        // pulsing blue dot in the window's top-right corner
+        if !self.connected {
+            let pulse = 0.5 + 0.5
+                * (self.t0.elapsed().as_secs_f32() * 3.0).sin();
+            let r = 7.0 + 3.0 * pulse;
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground, egui::Id::new("badge")));
+            let corner = ctx.screen_rect().right_top()
+                - egui::vec2(22.0, 20.0);
+            painter.circle_filled(corner, r + 3.0,
+                egui::Color32::from_rgba_premultiplied(76, 158, 250, 70));
+            painter.circle_filled(corner, r,
+                egui::Color32::from_rgb(76, 158, 250));
+        }
+
         // Enter with the field unfocused: copy the whole buffer + close
         if want_enter && !field_focused && self.copied_at.is_none() {
             self.copy_to_clipboard();
@@ -349,6 +374,7 @@ fn selftest() -> i32 {
     let t0 = std::time::Instant::now();
     loop {
         match rx.recv_timeout(std::time::Duration::from_millis(300)) {
+            Ok(Ev::Up) => {}
             Ok(Ev::Partial(t)) => last = t,
             Ok(Ev::Final(t)) => {
                 if !t.is_empty() { last = t; }

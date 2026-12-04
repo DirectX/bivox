@@ -34,13 +34,15 @@ WF = ai.watch_file()
 fails = 0
 
 
-def write(last_any, last_editable):
+def write(last_any, last_editable, edit_cache=None):
     now = time.time()
     d = {}
     if last_any:
         d["last_any"] = {**last_any, "ts": now}
     if last_editable:
         d["last_editable"] = {**last_editable, "ts": now - 5}
+    if edit_cache is not None:
+        d["edit_cache"] = edit_cache
     with open(WF, "w") as f:
         json.dump(d, f)
 
@@ -82,5 +84,27 @@ except FileNotFoundError:
     pass
 case("no-events is non-decisive (fallback allowed)", "", False)
 
-print(f"\n=== refusal test: {5 - fails}/5 PASS ===")
+# 6. D-029 fast path: edit_cache present -> decisive verdict with NO scan.
+# scans=None would force a live tree walk if the cache path were missed
+# (this headless box has no a11y bus guarantee — a wrong path hangs/fails)
+write({"app": "telegram-desktop", "role": "text box"},
+      {"app": "gnome-text-editor", "role": "text"},
+      edit_cache={"telegram-desktop": False, "gnome-text-editor": True})
+name, why, dec = ai.watch_target(scans=None)
+ok6 = name == "" and dec and "cached" in why
+print(f"{'PASS' if ok6 else 'FAIL'}: edit_cache fast path (no scan) — "
+      f"name={name!r} decisive={dec}")
+if not ok6:
+    fails += 1
+    print(f"  got: {why}")
+write({"app": "gnome-text-editor", "role": "text"},
+      {"app": "gnome-text-editor", "role": "text"},
+      edit_cache={"gnome-text-editor": True})
+name, why, dec = ai.watch_target(scans=None)
+ok7 = name == "gnome-text-editor" and dec
+print(f"{'PASS' if ok7 else 'FAIL'}: edit_cache injectable fast path — {name!r}")
+if not ok7:
+    fails += 1
+
+print(f"\n=== refusal test: {7 - fails}/7 PASS ===")
 sys.exit(0 if fails == 0 else 1)

@@ -201,6 +201,115 @@ src = (ROOT / "tools" / "atspi_inject.py").read_text()
 check('"bivox-capture"' in src.split("def scan_apps")[1].split("def ")[0],
       "scan_apps skips bivox-capture (recursion guard)")
 
-print(f"\n=== capture test: {6 - fails}/6 PASS ===")
+# ------------------------------------------------- 4) D-029 hint pre-open
+# focus.json says the current app is NOT injectable: core must open the
+# window at ctl start WITHOUT waiting for the patcher to refuse. Fake
+# patcher here SLEEPS (never exits 5) — only the hint can open the window.
+CAPTURE_MARKER.unlink(missing_ok=True)
+SLOW_PATCHER = RT / "slow_patcher.py"
+SLOW_PATCHER.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n")
+SLOW_PATCHER.chmod(0o755)
+CONFIG2 = RT / "config2.toml"
+CONFIG2.write_text(f"""[core]
+ptt_mode = "auto"
+autostart_patcher = "auto"
+patcher_python = "/usr/bin/python3"
+patcher_script = "{SLOW_PATCHER}"
+worker_backend = "rust"
+worker_binary = "{FAKE_WORKER}"
+""")
+CORE2 = RT / "bivox-core2"
+shutil.copy2(BIN / "bivox-core", CORE2)
+(RT / "core.sock").unlink(missing_ok=True)
+# fresh focus.json: watcher logged telegram as non-injectable
+(RT / "focus.json").write_text(json.dumps({
+    "last_any": {"app": "telegram-desktop", "role": "text box",
+                 "ts": time.time()},
+    "last_editable": {"app": "gnome-text-editor", "role": "text",
+                      "ts": time.time() - 5},
+    "edit_cache": {"telegram-desktop": False, "gnome-text-editor": True}}))
+core2 = subprocess.Popen([str(CORE2), "--no-spawn", "--config", str(CONFIG2)],
+                         env=env, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+worker2 = None
+try:
+    for _ in range(60):
+        if (RT / "core.sock").exists():
+            break
+        time.sleep(0.1)
+    worker2 = subprocess.Popen(["/usr/bin/python3", str(FAKE_WORKER)],
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    for _ in range(60):
+        if (RT / "bus.sock").exists():
+            break
+        time.sleep(0.1)
+    time.sleep(1.2)  # core bus client connects
+    t0 = time.time()
+    subprocess.run([str(BIN / "bivox-ctl"), "start"], env=env,
+                   capture_output=True, timeout=10)
+    opened = False
+    for _ in range(40):
+        if CAPTURE_MARKER.exists():
+            opened = True
+            break
+        time.sleep(0.1)
+    dt = time.time() - t0
+    check(opened and dt < 2.0, "hint pre-opens capture (no patcher exit)",
+          f"opened in {dt:.2f}s")
+finally:
+    core2.kill(); core2.wait()
+    if worker2:
+        worker2.kill(); worker2.wait()
+    subprocess.run(["pkill", "-9", "-f", str(RT / "fake_worker")],
+                   capture_output=True)
+    subprocess.run(["pkill", "-9", "-f", str(RT / "bivox-capture")],
+                   capture_output=True)
+
+# ------------------------------------------------- 5) negative: injectable
+# hint says the focused app IS injectable -> core must NOT pre-open
+CAPTURE_MARKER.unlink(missing_ok=True)
+(RT / "core.sock").unlink(missing_ok=True)
+(RT / "focus.json").write_text(json.dumps({
+    "last_any": {"app": "gnome-text-editor", "role": "text",
+                 "ts": time.time()},
+    "last_editable": {"app": "gnome-text-editor", "role": "text",
+                      "ts": time.time()},
+    "edit_cache": {"gnome-text-editor": True}}))
+core3 = subprocess.Popen([str(CORE2), "--no-spawn", "--config", str(CONFIG2)],
+                         env=env, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+worker3 = None
+try:
+    for _ in range(60):
+        if (RT / "core.sock").exists():
+            break
+        time.sleep(0.1)
+    worker3 = subprocess.Popen(["/usr/bin/python3", str(FAKE_WORKER)],
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    for _ in range(60):
+        if (RT / "bus.sock").exists():
+            break
+        time.sleep(0.1)
+    time.sleep(1.2)
+    subprocess.run([str(BIN / "bivox-ctl"), "start"], env=env,
+                   capture_output=True, timeout=10)
+    time.sleep(1.5)
+    check(not CAPTURE_MARKER.exists(),
+          "injectable hint does NOT pre-open (patcher owns it)")
+finally:
+    core3.kill(); core3.wait()
+    if worker3:
+        worker3.kill(); worker3.wait()
+    subprocess.run(["pkill", "-9", "-f", str(RT / "fake_worker")],
+                   capture_output=True)
+    subprocess.run(["pkill", "-9", "-f", str(RT / "bivox-capture")],
+                   capture_output=True)
+for u, was in pre_active.items():
+    if was:
+        subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
+
+print(f"\n=== capture test: {8 - fails}/8 PASS ===")
 shutil.rmtree(RT, ignore_errors=True)
 sys.exit(0 if fails == 0 else 1)

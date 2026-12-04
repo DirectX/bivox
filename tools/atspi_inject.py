@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 
 import pyatspi
@@ -124,6 +125,11 @@ def watch_state(max_age=90.0):
         e = d.get(k) or {}
         if e.get("app") and now - e.get("ts", 0) <= max_age:
             out[k] = e
+    # edit_cache has no ts of its own (it is app->bool, refreshed on focus
+    # events); gate it on last_any freshness so a stale watcher never feeds
+    # a decisive verdict
+    if "last_any" in out:
+        out["edit_cache"] = d.get("edit_cache") or {}
     return out
 
 
@@ -147,6 +153,17 @@ def watch_target(scans=None, max_age=90.0):
         return "", "no fresh focus events", False
     la = st.get("last_any") or {}
     le = st.get("last_editable") or {}
+    cache = st.get("edit_cache") or {}
+    if la.get("app") and la["app"] in cache:
+        # D-029 fast path: the watcher already knows whether this app exposes
+        # an editable — decisive answer with ZERO tree walking
+        if cache[la["app"]]:
+            return la["app"], f"cached editable ({la.get('role')})", True
+        if la["app"] == le.get("app"):
+            return la["app"], "cached editable, same app", True
+        return "", (f"focus is on {la['app']!r} ({la.get('role')}) which exposes "
+                    f"no editable a11y tree (cached) — refusing to write into "
+                    f"stale {le.get('app')!r}"), True
     ed = {m["name"] for m in (scans if scans is not None else scan_apps())
           if m["has_edit"]}
     if la.get("app"):
@@ -172,7 +189,38 @@ def watch_loop():
     from gi.repository import GLib
     path = watch_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    state = {"last_editable": None, "last_any": None}
+    state = {"last_editable": None, "last_any": None, "edit_cache": {}}
+    state_lock = threading.Lock()
+    # async injectability cache: ONE background scan_apps per unseen app
+    # (the scan is global — it fills the cache for every app at once), so
+    # focus resolution needs no 0.7-1.7 s tree walk at decision time (D-029)
+    scan_lock = threading.Lock()
+
+    def refresh_cache():
+        if not scan_lock.acquire(blocking=False):
+            return  # a scan is already in flight; this event is covered by it
+        try:
+            scans = scan_apps()
+            cache = {m["name"]: m["has_edit"] for m in scans}
+        except Exception:
+            cache = None
+        finally:
+            scan_lock.release()
+        if cache is None:
+            return
+        with state_lock:
+            stale = [k for k in cache if k not in state["edit_cache"]]
+            if not stale:
+                return
+            state["edit_cache"].update(cache)
+            # current focus may have learned its verdict
+            la = state.get("last_any") or {}
+            if la.get("app") and "editable" not in la and la["app"] in cache:
+                state["last_any"] = {**la, "editable": cache[la["app"]]}
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(state, f)
+            os.replace(tmp, path)
 
     def cb(event):
         try:
@@ -181,14 +229,22 @@ def watch_loop():
             role = src.getRoleName()
             if not app or not app.name:
                 return False
+            with state_lock:
+                known = app.name in state["edit_cache"]
             entry = {"app": app.name, "role": role, "ts": time.time()}
-            state["last_any"] = entry            # the CURRENT focus, any role
+            if known:
+                with state_lock:
+                    entry["editable"] = state["edit_cache"][app.name]
+            state["last_any"] = entry             # the CURRENT focus, any role
             if role in EDIT_ROLES_G:
-                state["last_editable"] = entry   # sticky memory of last text target
-            tmp = path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(state, f)
-            os.replace(tmp, path)
+                state["last_editable"] = entry    # sticky memory of last text target
+            with state_lock:
+                tmp = path + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump(state, f)
+                os.replace(tmp, path)
+            if not known:
+                threading.Thread(target=refresh_cache, daemon=True).start()
         except Exception:
             pass
         return False
