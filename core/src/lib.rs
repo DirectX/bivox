@@ -140,6 +140,12 @@ pub struct CtrlReq {
     pub ctx_ms: Option<u64>,
     #[serde(default)]
     pub head: Option<String>,
+    /// D-031: a plugin backend (e.g. the DSH composer plugin) claims THIS
+    /// session — core drives the FSM/bus but suppresses the AT-SPI patcher
+    /// and the capture window, because the plugin inserts the text itself.
+    /// Session-scoped: cleared when the session ends, never a global latch.
+    #[serde(default)]
+    pub claim: Option<bool>,
 }
 
 pub fn spawn_ctrl(ops_tx: Sender<CtrlReq>, snapshot: Arc<Mutex<Value>>) -> PathBuf {

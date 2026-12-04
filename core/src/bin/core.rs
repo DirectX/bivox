@@ -505,6 +505,7 @@ struct Daemon {
     prob: f32,
     speech_at: Option<Instant>,
     release_ok: bool,
+    claimed: bool,        // D-031: a plugin backend owns the current session
     ended_at: Option<Instant>,
     restart_pending: Option<Instant>,
     // v0.2.9: budget exhaustion is NOT terminal. Degrade to a slow retry
@@ -556,17 +557,25 @@ impl Daemon {
     }
 
     fn start(&mut self, m: Mode) {
+        self.start_claimed(m, false)
+    }
+
+    fn start_claimed(&mut self, m: Mode, claim: bool) {
         self.mode = m;
         self.text.clear();
         self.committed = None;
         self.speech_at = None;
         self.release_ok = false;
+        self.claimed = claim;
         if self.bus.alive.load(std::sync::atomic::Ordering::Relaxed) {
             self.send_session("start");
             self.st = St::Listening;
-            self.note(&format!("session start mode={m:?}"));
-            self.spawn_patcher();
-            if self.focus_not_injectable() {
+            self.note(&format!("session start mode={m:?}{}",
+                               if claim { " [claimed: plugin backend]" } else { "" }));
+            if !claim {
+                self.spawn_patcher();
+            }
+            if !claim && self.focus_not_injectable() {
                 self.note("focus hint: not injectable — capture pre-opened");
                 self.spawn_capture();
             }
@@ -747,6 +756,7 @@ impl Daemon {
             "patcher": if self.patch_sup.child.is_some() { "running" } else { "stopped" },
             "watcher": if self.watch_sup.child.is_some() { "running" } else { "stopped" },
             "capture": if self.cap_sup.child.is_some() { "open" } else { "closed" },
+            "claimed": self.claimed,
             "a11y_bridge": if self.a11y { "healthy" } else { "healed-at-boot" },
             "runs": self.runs_dir().to_string_lossy().to_string(),
             "models_path": models_path(&self.args).to_string_lossy().to_string(),
@@ -804,6 +814,7 @@ impl Daemon {
                 }
                 self.speech_at = None;
                 self.release_ok = false;
+                self.claimed = false; // D-031: session over — injection re-enabled
                 self.refresh_tray();
             }
             InMsg::W(WMsg::Vad { prob, active, .. }) => {
@@ -823,7 +834,9 @@ impl Daemon {
                     self.st = St::Listening;
                     self.speech_at = None;
                     self.release_ok = false;
-                    self.spawn_patcher();
+                    if !self.claimed {
+                        self.spawn_patcher();
+                    }
                     self.refresh_tray();
                 }
             }
@@ -834,7 +847,8 @@ impl Daemon {
     /// returns true on quit
     fn on_ctl(&mut self, req: CtrlReq) -> bool {
         match req.op.as_str() {
-            "start" => self.start(mode_of(&req.mode)),
+            "start" => self.start_claimed(mode_of(&req.mode),
+                                          req.claim.unwrap_or(false)),
             "stop" => self.send_session("stop"),
             "cancel" => self.send_session("cancel"),
             "toggle" => self.toggle(mode_of(&req.mode)),
@@ -1193,6 +1207,7 @@ fn main() -> ExitCode {
         prob: 0.0,
         speech_at: None,
         release_ok: false,
+        claimed: false,
         ended_at: None,
         restart_pending: None,
         slow_retry_at: None,

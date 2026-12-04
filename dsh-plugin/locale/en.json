@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "BiVox dictation",
+    "description": "Dictate into the composer with BiVox: a mic button streams local Russian/English speech recognition straight into the draft. Requires the bivox-core daemon running on the machine that hosts DSH."
+  }
+}

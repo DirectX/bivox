@@ -79,8 +79,10 @@ time.sleep(120)
 ''')
 
 FAKE_PATCHER = RT / "fake_patcher.py"
-FAKE_PATCHER.write_text('''#!/usr/bin/env python3
-import sys
+PATCHER_MARKER = RT / "patcher.spawned"
+FAKE_PATCHER.write_text(f'''#!/usr/bin/env python3
+import pathlib, sys
+pathlib.Path({str(PATCHER_MARKER)!r}).write_text("spawned")
 print("fake patcher: decisive refusal", file=sys.stderr, flush=True)
 sys.exit(5)
 ''')
@@ -310,6 +312,62 @@ for u, was in pre_active.items():
     if was:
         subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
 
-print(f"\n=== capture test: {8 - fails}/8 PASS ===")
+# ------------------------------------------------- 6) claim suppresses both
+# ctl start with claim=true (the DSH plugin path): NO patcher spawn, hence
+# no refusal, hence NO capture window — the browser inserts the text itself
+CAPTURE_MARKER.unlink(missing_ok=True)
+PATCHER_MARKER.unlink(missing_ok=True)
+(RT / "core.sock").unlink(missing_ok=True)
+(RT / "focus.json").write_text(json.dumps({
+    "last_any": {"app": "telegram-desktop", "role": "text box",
+                 "ts": time.time()},
+    "edit_cache": {"telegram-desktop": False}}))  # hint WOULD pre-open
+core4 = subprocess.Popen([str(CORE2), "--no-spawn", "--config", str(CONFIG2)],
+                         env=env, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+worker4 = None
+try:
+    for _ in range(60):
+        if (RT / "core.sock").exists():
+            break
+        time.sleep(0.1)
+    worker4 = subprocess.Popen(["/usr/bin/python3", str(FAKE_WORKER)],
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    for _ in range(60):
+        if (RT / "bus.sock").exists():
+            break
+        time.sleep(0.1)
+    time.sleep(1.2)
+    s4 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s4.connect(str(RT / "core.sock"))
+    s4.sendall(b'{"op":"start","claim":true}\n')
+    s4.settimeout(5)
+    buf = b""
+    while b"\n" not in buf:
+        d = s4.recv(65536)
+        if not d:
+            break
+        buf += d
+    reply = json.loads(buf.split(b"\n", 1)[0].decode())
+    s4.close()
+    check(reply.get("ok") and reply.get("state", {}).get("claimed") is True,
+          "claimed session reports claimed:true in status")
+    time.sleep(2.0)  # patcher/capture would have spawned by now
+    check(not PATCHER_MARKER.exists(), "claim suppresses the patcher")
+    check(not CAPTURE_MARKER.exists(), "claim suppresses capture pre-open")
+finally:
+    core4.kill(); core4.wait()
+    if worker4:
+        worker4.kill(); worker4.wait()
+    subprocess.run(["pkill", "-9", "-f", str(RT / "fake_worker")],
+                   capture_output=True)
+    subprocess.run(["pkill", "-9", "-f", str(RT / "bivox-capture")],
+                   capture_output=True)
+for u, was in pre_active.items():
+    if was:
+        subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
+
+print(f"\n=== capture test: {11 - fails}/11 PASS ===")
 shutil.rmtree(RT, ignore_errors=True)
 sys.exit(0 if fails == 0 else 1)
