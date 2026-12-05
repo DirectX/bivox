@@ -45,3 +45,17 @@ sudo apt install ./bivox_0.2.27_amd64.deb
 systemctl --user daemon-reload
 systemctl --user restart bivox-core bivox-hotkey
 ```
+
+<!-- bivox-install-matrix -->
+## Install
+
+| Component | Package |
+| --- | --- |
+| Engine (code) | `bivox_0.2.27_amd64.deb` (this release) |
+| Models (unchanged, v0.2.8) | [https://github.com/DirectX/bivox/releases/download/v0.2.13/bivox-models-ru-en_0.2.8_all.deb](https://github.com/DirectX/bivox/releases/download/v0.2.13/bivox-models-ru-en_0.2.8_all.deb) — already installed if you have any BiVox ≥ 0.2.6 |
+
+```bash
+sudo apt install ./bivox_0.2.27_amd64.deb
+systemctl --user daemon-reload
+systemctl --user restart bivox-core bivox-hotkey
+```
