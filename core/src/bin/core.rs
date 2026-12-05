@@ -245,6 +245,17 @@ fn parse_args() -> Args {
     a
 }
 
+fn endpoint_label(ep: u64) -> String {
+    match ep {
+        400 => "400 ms (fast)".into(),
+        600 => "600 ms (default)".into(),
+        800 => "800 ms (relaxed)".into(),
+        1200 => "1200 ms (long pause)".into(),
+        2000 => "2000 ms (dictation pad)".into(),
+        other => format!("{other} ms"),
+    }
+}
+
 // ---------------------------------------------------------------- tray icon
 
 /// 32x32 mic glyph on a colored disc.
@@ -400,6 +411,29 @@ fn state_dir() -> PathBuf {
     PathBuf::from(base).join("bivox")
 }
 
+fn active_endpoint_ms(args: &Args) -> u64 {
+    if let Ok(v) = std::fs::read_to_string(state_dir().join("endpoint_ms")) {
+        if let Ok(num) = v.trim().parse::<u64>() {
+            if [400, 600, 800, 1200, 2000].contains(&num) {
+                return num;
+            }
+        }
+    }
+    // config lives under [core] in both dev and packaged config.toml
+    args.config.u64_or("core.endpoint_ms",
+        args.config.u64_or("worker.endpoint_ms", 600))
+}
+
+fn active_inject_target() -> String {
+    if let Ok(v) = std::fs::read_to_string(state_dir().join("inject_target")) {
+        let t = v.trim().to_lowercase();
+        if t == "capture" || t == "auto" {
+            return t;
+        }
+    }
+    "auto".into()
+}
+
 fn active_slug(args: &Args, packs: &[ModelInfo]) -> String {
     if let Ok(v) = std::fs::read_to_string(state_dir().join("active_model")) {
         let v = v.trim().to_string();
@@ -473,6 +507,11 @@ fn models_ready(args: &Args) -> bool {
 /// at the hardcoded dev path, died, and only recovered on respawn.
 fn worker_extra_args(args: &Args) -> Vec<String> {
     let mut extra = args.worker_extra.clone();
+    // UI/state endpoint_ms is the source of truth (survives restart); a CLI
+    // --worker-extra --endpoint-ms still wins (explicit beats the default)
+    if !extra.iter().any(|x| x == "--endpoint-ms") {
+        extra.extend(["--endpoint-ms".into(), active_endpoint_ms(args).to_string()]);
+    }
     let mp = models_path(args);
     if !mp.as_os_str().is_empty() {
         extra.push("--models".into());
@@ -542,6 +581,11 @@ struct Daemon {
     input_items: Vec<(tray_icon::menu::MenuId, String)>,
     model_items: Vec<(MenuItem, String)>, // (item, slug)
     active: String,
+    endpoint_ms: u64,
+    endpoint_items: Vec<(MenuItem, u64)>,
+    inject_target: String,
+    inject_items: Vec<(MenuItem, String)>,
+    m_releases: MenuItem,
 }
 
 impl Daemon {
@@ -582,11 +626,17 @@ impl Daemon {
             self.note(&format!("session start mode={m:?}{}",
                                if claim { " [claimed: plugin backend]" } else { "" }));
             if !claim {
-                self.spawn_patcher();
-            }
-            if !claim && self.focus_not_injectable() {
-                self.note("focus hint: not injectable — capture pre-opened");
-                self.spawn_capture();
+                if self.inject_target == "capture" {
+                    // the pad IS the target: open it at once, skip the patcher
+                    self.note("capture-only mode — opening editor");
+                    self.spawn_capture();
+                } else {
+                    self.spawn_patcher();
+                    if self.focus_not_injectable() {
+                        self.note("focus hint: not injectable — capture pre-opened");
+                        self.spawn_capture();
+                    }
+                }
             }
         } else {
             self.st = St::WorkerDown;
@@ -662,13 +712,23 @@ impl Daemon {
             self.note(&format!("capture window missing ({})", bin.display()));
             return;
         }
-        let args: Vec<String> = vec![];
+        let args: Vec<String> = if self.inject_target == "capture" {
+            vec!["--persistent".into()]
+        } else {
+            vec![]
+        };
         self.cap_sup.start_cmd(&bin.to_string_lossy(), &args,
                                &self.runs_dir(), "capture");
         self.note("capture window spawned (fallback, D-026)");
     }
 
     fn spawn_patcher(&mut self) {
+        // "Capture editor (always)": never touch the focused app — the pad is
+        // the destination. Suppressed at the single spawn point so every
+        // adopt/session path honors it.
+        if self.inject_target == "capture" {
+            return;
+        }
         let mode = self.args.config.str_or("core.autostart_patcher", "");
         if mode.is_empty() || self.patch_sup.child.is_some() {
             return;
@@ -766,6 +826,8 @@ impl Daemon {
             "watcher": if self.watch_sup.child.is_some() { "running" } else { "stopped" },
             "capture": if self.cap_sup.child.is_some() { "open" } else { "closed" },
             "claimed": self.claimed,
+            "endpoint_ms": self.endpoint_ms,
+            "inject_target": self.inject_target,
             "a11y_bridge": if self.a11y { "healthy" } else { "healed-at-boot" },
             "runs": self.runs_dir().to_string_lossy().to_string(),
             "models_path": models_path(&self.args).to_string_lossy().to_string(),
@@ -915,6 +977,9 @@ impl Daemon {
                 if let Some(v) = req.head {
                     m["head"] = json!(v);
                 }
+                if let Some(v) = req.endpoint_ms {
+                    m["endpoint_ms"] = json!(v);
+                }
                 self.note(&format!("ctl.config forwarded: {m}"));
                 self.bus.send(m);
             }
@@ -968,6 +1033,47 @@ impl Daemon {
                     self.st = St::WorkerDown;
                     self.restart_pending = Some(Instant::now() + Duration::from_millis(600));
                 }
+            } else if self.endpoint_items.iter().any(|(it, _)| it.id() == me.id()) {
+                if let Some(ep) = self.endpoint_items.iter()
+                    .find(|(it, _)| it.id() == me.id()).map(|(_, e)| *e)
+                {
+                    if ep != self.endpoint_ms {
+                        self.endpoint_ms = ep;
+                        let _ = std::fs::create_dir_all(state_dir());
+                        let _ = std::fs::write(state_dir().join("endpoint_ms"), ep.to_string());
+                        self.note(&format!("silence timeout -> {ep} ms (live + saved)"));
+                        self.bus.send(json!({"t": "ctl.config", "endpoint_ms": ep}));
+                        for (it, e) in &self.endpoint_items {
+                            let mark = if *e == ep { "✓ " } else { "  " };
+                            let _ = it.set_text(format!("{mark}{}", endpoint_label(*e)));
+                        }
+                    }
+                }
+            } else if self.inject_items.iter().any(|(it, _)| it.id() == me.id()) {
+                if let Some(tgt) = self.inject_items.iter()
+                    .find(|(it, _)| it.id() == me.id()).map(|(_, t)| t.clone())
+                {
+                    if tgt != self.inject_target {
+                        self.inject_target = tgt.clone();
+                        let _ = std::fs::create_dir_all(state_dir());
+                        let _ = std::fs::write(state_dir().join("inject_target"), &tgt);
+                        self.note(&format!("injection target -> {tgt} (saved)"));
+                        for (it, t) in &self.inject_items {
+                            let mark = if t == &tgt { "✓ " } else { "  " };
+                            let label = if t == "auto" {
+                                "Focused app (auto fallback)"
+                            } else {
+                                "Capture editor (always)"
+                            };
+                            let _ = it.set_text(format!("{mark}{label}"));
+                        }
+                    }
+                }
+            } else if me.id() == self.m_releases.id() {
+                self.note("opening releases on GitHub");
+                let _ = Command::new("xdg-open")
+                    .arg("https://github.com/DirectX/bivox/releases")
+                    .spawn();
             } else if me.id() == self.m_quit.id() {
                 self.note("quit via tray");
                 return true;
@@ -1234,6 +1340,40 @@ fn main() -> ExitCode {
         }
     }
     menu.append(&input_sub).unwrap();
+
+    // Silence timeout (VAD endpoint) submenu — live hot-switch + persisted
+    let cur_ep = active_endpoint_ms(&args);
+    let ep_sub = Submenu::new("⏱  Silence timeout", true);
+    let mut endpoint_items: Vec<(MenuItem, u64)> = Vec::new();
+    for ep in [400u64, 600, 800, 1200, 2000] {
+        let mark = if ep == cur_ep { "✓ " } else { "  " };
+        let it = MenuItem::new(format!("{mark}{}", endpoint_label(ep)), true, None);
+        endpoint_items.push((it.clone(), ep));
+        ep_sub.append(&it).unwrap();
+    }
+    menu.append(&ep_sub).unwrap();
+
+    // Injection target submenu — focused-app vs always-capture
+    let cur_tgt = active_inject_target();
+    let tgt_sub = Submenu::new("🎯  Injection target", true);
+    let mut inject_items: Vec<(MenuItem, String)> = Vec::new();
+    for (tgt, label) in [("auto", "Focused app (auto fallback)"),
+                         ("capture", "Capture editor (always)")] {
+        let mark = if tgt == cur_tgt { "✓ " } else { "  " };
+        let it = MenuItem::new(format!("{mark}{label}"), true, None);
+        inject_items.push((it.clone(), tgt.to_string()));
+        tgt_sub.append(&it).unwrap();
+    }
+    menu.append(&tgt_sub).unwrap();
+
+    // About submenu — version + releases link (no update check yet)
+    let about_sub = Submenu::new("ℹ  About", true);
+    about_sub.append(&MenuItem::new(
+        format!("Version {}", env!("BIVOX_APP_VERSION")), false, None)).unwrap();
+    let m_releases = MenuItem::new("Releases on GitHub ↗", true, None);
+    about_sub.append(&m_releases).unwrap();
+    menu.append(&about_sub).unwrap();
+
     menu.append(&PredefinedMenuItem::separator()).unwrap();
     menu.append(&m_quit).unwrap();
     let tray = TrayIconBuilder::new()
@@ -1276,6 +1416,11 @@ fn main() -> ExitCode {
         input_items,
         model_items,
         active,
+        endpoint_ms: cur_ep,
+        endpoint_items,
+        inject_target: cur_tgt,
+        inject_items,
+        m_releases,
         icon_key: ((0, 0, 0), String::new()),
         ready: pre_ready,
         a11y: ensure_a11y(),

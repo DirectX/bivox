@@ -260,6 +260,7 @@ fn main() {
                 match k {
                     "ctx_ms" => req["ctx_ms"] = json!(v.parse::<u64>().unwrap_or(320)),
                     "head" => req["head"] = json!(v),
+                    "endpoint_ms" => req["endpoint_ms"] = json!(v.parse::<u64>().unwrap_or(600)),
                     _ => {}
                 }
             }
@@ -269,6 +270,7 @@ fn main() {
                 match k {
                     "ctx_ms" => req["ctx_ms"] = json!(v.parse::<u64>().unwrap_or(320)),
                     "head" => req["head"] = json!(v),
+                    "endpoint_ms" => req["endpoint_ms"] = json!(v.parse::<u64>().unwrap_or(600)),
                     _ => {}
                 }
             }

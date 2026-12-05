@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
 VER=${BIVOX_VERSION:-0.2.7}
+export BIVOX_VERSION="$VER"
 # models package version — bumps ONLY when the model payload hash changes
 STATE_DIR=$REPO/packaging
 mkdir -p $STATE_DIR

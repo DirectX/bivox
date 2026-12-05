@@ -61,6 +61,8 @@ def serve(conn):
                 line, buf = buf.split(b"\\n", 1)
                 try: m = json.loads(line)
                 except ValueError: continue
+                if m.get("t") == "ctl.config":
+                    open(os.path.join(os.environ["BIVOX_RUNTIME"], "last_config.json"), "w").write(json.dumps(m))
                 if m.get("t") == "ctl.session" and m.get("op") == "start":
                     for i in range(3, 20, 3):
                         conn.sendall((json.dumps({"t":"asr.partial","text":"тест "*i})+"\\n").encode())
@@ -516,6 +518,87 @@ for u, was in pre_active.items():
     if was:
         subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
 
-print(f"\n=== capture test: {16 - fails}/16 PASS ===")
+# ------------------------------------------------- 9) capture-only mode
+# state override is isolated per test; capture opens immediately and patcher
+# is never spawned on the same hotkey/start path.
+CAPTURE_MARKER.unlink(missing_ok=True)
+PATCHER_MARKER.unlink(missing_ok=True)
+(RT / "core.sock").unlink(missing_ok=True)
+STATE = RT / "state"
+(STATE / "bivox").mkdir(parents=True, exist_ok=True)
+(STATE / "bivox" / "inject_target").write_text("capture")
+core7 = subprocess.Popen([str(CORE2), "--no-spawn", "--config", str(CONFIG2)],
+                         env={**env, "XDG_STATE_HOME": str(STATE)},
+                         stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+worker7 = None
+try:
+    for _ in range(60):
+        if (RT / "core.sock").exists(): break
+        time.sleep(0.1)
+    worker7 = subprocess.Popen(["/usr/bin/python3", str(FAKE_WORKER)],
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    for _ in range(60):
+        if (RT / "bus.sock").exists(): break
+        time.sleep(0.1)
+    time.sleep(1.2)
+    subprocess.run([str(BIN / "bivox-ctl"), "start"], env=env,
+                   capture_output=True, timeout=10)
+    opened = False
+    for _ in range(30):
+        if CAPTURE_MARKER.exists(): opened = True; break
+        time.sleep(0.1)
+    check(opened, "capture-only opens editor immediately")
+    check(not PATCHER_MARKER.exists(), "capture-only suppresses patcher")
+    status = json.loads(subprocess.run([str(BIN / "bivox-ctl"), "status"],
+        env=env, capture_output=True, text=True, timeout=10).stdout).get("state", {})
+    check(status.get("inject_target") == "capture", "status reports inject_target=capture")
+finally:
+    core7.kill(); core7.wait()
+    if worker7: worker7.kill(); worker7.wait()
+    subprocess.run(["pkill", "-9", "-f", str(RT / "fake_worker")], capture_output=True)
+    subprocess.run(["pkill", "-9", "-f", str(RT / "bivox-capture")], capture_output=True)
+for u, was in pre_active.items():
+    if was: subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
+
+# ------------------------------------------------- 10) endpoint_ms ctl config
+# prove endpoint_ms survives core forwarding onto worker bus (no restart)
+CAPTURE_MARKER.unlink(missing_ok=True)
+(RT / "core.sock").unlink(missing_ok=True)
+(RT / "last_config.json").unlink(missing_ok=True)
+core8 = subprocess.Popen([str(CORE2), "--no-spawn", "--config", str(CONFIG2)],
+                         env=env, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+worker8 = None
+try:
+    for _ in range(60):
+        if (RT / "core.sock").exists(): break
+        time.sleep(0.1)
+    worker8 = subprocess.Popen(["/usr/bin/python3", str(FAKE_WORKER)],
+                               env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    for _ in range(60):
+        if (RT / "bus.sock").exists(): break
+        time.sleep(0.1)
+    time.sleep(1.0)
+    subprocess.run([str(BIN / "bivox-ctl"), "config", "endpoint_ms=1200"],
+                   env=env, capture_output=True, timeout=10)
+    seen = None
+    for _ in range(30):
+        try: seen = json.loads((RT / "last_config.json").read_text())
+        except Exception: pass
+        if seen and seen.get("endpoint_ms") == 1200: break
+        time.sleep(0.1)
+    check(seen is not None and seen.get("endpoint_ms") == 1200,
+          "ctl config endpoint_ms forwards live to worker")
+finally:
+    core8.kill(); core8.wait()
+    if worker8: worker8.kill(); worker8.wait()
+    subprocess.run(["pkill", "-9", "-f", str(RT / "fake_worker")], capture_output=True)
+    subprocess.run(["pkill", "-9", "-f", str(RT / "bivox-capture")], capture_output=True)
+for u, was in pre_active.items():
+    if was: subprocess.run(["systemctl", "--user", "start", u], capture_output=True)
+
+print(f"\n=== capture test: {20 - fails}/20 PASS ===")
 shutil.rmtree(RT, ignore_errors=True)
 sys.exit(0 if fails == 0 else 1)

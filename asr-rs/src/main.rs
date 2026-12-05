@@ -220,7 +220,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|x| x == "--test-mel") {
         return test_mel(&md0);
     }
-    let a = a0;
+    let mut a = a0;
     let t_boot = Instant::now();
     let md = a.models.to_str().unwrap().to_string();
     let mut m = Model::load(&md, a.ctx)?;
@@ -353,6 +353,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             println!("[worker-rs] head -> {h}");
                         }
+                    }
+                    if let Some(ep) = msg["endpoint_ms"].as_u64() {
+                        a.endpoint_ms = ep;
+                        println!("[worker-rs] endpoint_ms -> {ep}");
                     }
                 }
                 "sys.ping" => {

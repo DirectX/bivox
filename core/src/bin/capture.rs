@@ -91,13 +91,14 @@ struct Capture {
     t0: std::time::Instant,
     sized: bool,
     status: String, // transient footer note
+    persistent: bool, // capture-only target: copy toast must not close the draft
 }
 
 impl Capture {
-    fn new(rx: Receiver<Ev>) -> Self {
+    fn new(rx: Receiver<Ev>, persistent: bool) -> Self {
         Self { rx, text: String::new(), session_start: 0, done: false,
                copied: false, copied_at: None, connected: false, sized: false,
-               t0: std::time::Instant::now(), status: String::new() }
+               t0: std::time::Instant::now(), status: String::new(), persistent }
     }
 
     /// Replace the live-session region [from..] with `t`, clamping `from` to
@@ -394,10 +395,17 @@ impl Capture {
                         });
                 });
             if at.elapsed() >= std::time::Duration::from_millis(1000) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
+                if self.persistent {
+                    self.copied_at = None;
+                    self.copied = false;
+                    self.status = "copied — draft stays open".into();
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
 
         // repaint while live; idle cheap once final
@@ -440,6 +448,7 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--selftest") {
         std::process::exit(selftest());
     }
+    let persistent = std::env::args().any(|a| a == "--persistent");
     let (tx, rx) = channel::<Ev>();
     thread::spawn(move || bus_reader(tx));
 
@@ -480,7 +489,7 @@ fn main() -> eframe::Result<()> {
                 }
             }
             cc.egui_ctx.set_fonts(fonts);
-            Ok(Box::new(Capture::new(rx)))
+            Ok(Box::new(Capture::new(rx, persistent)))
         }),
     )
 }
@@ -495,7 +504,7 @@ mod geom_tests {
     /// visible? ctx.run needs no compositor.
     fn drive(len: usize) -> (f32, bool, bool) {
         let (_tx, rx) = channel::<Ev>();
-        let mut c = Capture::new(rx);
+        let mut c = Capture::new(rx, false);
         c.connected = true;
         c.sized = true; // skip the viewport-resize command in headless runs
         let text: String =
@@ -549,7 +558,7 @@ mod geom_tests {
         if std::env::var("BIVOX_GEOM_DUMP").is_err() { return; }
         for len in [60usize, 6000] {
             let (_tx, rx) = channel::<Ev>();
-            let mut c = Capture::new(rx);
+            let mut c = Capture::new(rx, false);
             c.connected = true; c.sized = true;
             c.text = "У Лукоморья дуб зелёный, златая цепь на дубе том. ".repeat(len / 52 + 1);
             let ctx = egui::Context::default();
@@ -591,7 +600,7 @@ mod geom_tests {
     /// it around the galley, so it grew and scrolled with the content).
     fn field_border_rect(len: usize) -> Option<egui::Rect> {
         let (_tx, rx) = channel::<Ev>();
-        let mut c = Capture::new(rx);
+        let mut c = Capture::new(rx, false);
         c.connected = true;
         c.sized = true;
         let text = "У Лукоморья дуб зелёный, златая цепь на дубе том. ".repeat(len / 52 + 1);
@@ -640,13 +649,13 @@ mod tests {
 
     fn cap() -> Capture {
         let (_tx, rx) = channel::<Ev>();
-        Capture::new(rx)
+        Capture::new(rx, false)
     }
 
     #[test]
     fn append_across_sessions() {
         let (tx, rx) = channel::<Ev>();
-        let mut c = Capture::new(rx);
+        let mut c = Capture::new(rx, false);
         // session 1
         c.text = "привет мир".into(); // as a final would leave it
         c.done = true;
@@ -668,7 +677,7 @@ mod tests {
     #[test]
     fn boundary_guard_no_panic() {
         let (tx, rx) = channel::<Ev>();
-        let mut c = Capture::new(rx);
+        let mut c = Capture::new(rx, false);
         // simulate a user typing mid-session so session_start lands on a
         // byte offset inside a multibyte char (the crash the guard prevents)
         c.text = "кот".into(); // 6 bytes
@@ -682,7 +691,7 @@ mod tests {
     #[test]
     fn no_trailing_space_double() {
         let (tx, rx) = channel::<Ev>();
-        let mut c = Capture::new(rx);
+        let mut c = Capture::new(rx, false);
         c.text = "фраза ".into(); // already ends with space
         c.done = true;
         let _ = tx.send(Ev::Partial("продолжение".into()));

@@ -140,6 +140,8 @@ pub struct CtrlReq {
     pub ctx_ms: Option<u64>,
     #[serde(default)]
     pub head: Option<String>,
+    #[serde(default)]
+    pub endpoint_ms: Option<u64>,
     /// D-031: a plugin backend (e.g. the DSH composer plugin) claims THIS
     /// session — core drives the FSM/bus but suppresses the AT-SPI patcher
     /// and the capture window, because the plugin inserts the text itself.
