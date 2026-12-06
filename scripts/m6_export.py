@@ -28,7 +28,7 @@ import gigaam
 from gigaam.onnx_utils import OnnxGigaAMStreaming, load_onnx
 from gigaam.preprocess import SAMPLE_RATE, FeatureExtractor
 
-ROOT = pathlib.Path("/home/denis/projects/ai/bivox")
+ROOT = pathlib.Path("/home/denis/projects/ai/deepseek-harness-workspace/bivox")
 OUT = ROOT / "models/onnx"
 GOLD = OUT / "golden"
 OUT.mkdir(parents=True, exist_ok=True)
